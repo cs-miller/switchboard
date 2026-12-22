@@ -183,6 +183,18 @@ settings:
 
 catalogs:
   default:
+    '@finos/fdc3-schema':
+      specifier: 3.0.1
+      version: 3.0.1
+    '@finos/fdc3-standard':
+      specifier: 3.0.1
+      version: 3.0.1
+    '@types/semver':
+      specifier: ^7.8.0
+      version: 7.8.0
+    semver:
+      specifier: ^7.8.6
+      version: 7.8.6
     typescript:
       specifier: ^7.0.2
       version: 7.1.2
@@ -205,7 +217,20 @@ importers:
         version: 1.11.1(@vitest/ui@5.1.2)(typescript@7.1.2)
 
   packages/core:
+    dependencies:
+      '@finos/fdc3-schema':
+        specifier: 'catalog:'
+        version: 3.0.1
+      '@finos/fdc3-standard':
+        specifier: 'catalog:'
+        version: 3.0.1
+      semver:
+        specifier: 'catalog:'
+        version: 7.8.6
     devDependencies:
+      '@types/semver':
+        specifier: 'catalog:'
+        version: 7.8.0
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -244,6 +269,18 @@ packages:
         optional: true
       vite-plus:
         optional: true
+
+  '@finos/fdc3-context@3.0.1':
+    resolution: {integrity: sha512-tGIaUbLCOubjD37Vf8ZeVpczyZEf4Y0wxDtLJLRbEtTVOouCt2udMRj1bBVL+Pm4JE7GBrpNqogRX82d477XWg==}
+    engines: {node: '>=22'}
+
+  '@finos/fdc3-schema@3.0.1':
+    resolution: {integrity: sha512-bVyP3vtPbMXmM+1ZADXv6W6Ar92InbotdibLs0WVjbm93jI0SSOnVhbxsLppUQr9rdjrOKSvtO7skBFeaB3T+g==}
+    engines: {node: '>=22'}
+
+  '@finos/fdc3-standard@3.0.1':
+    resolution: {integrity: sha512-RBanfZdMccaMelVWX+vhNwrt0K/l7y+eI/OH7DAxZC/UzDY+88fyAiXQ3MrMjHfGtbZSzsnsKyY0vvDVBl5wdw==}
+    engines: {node: '>=22'}
 
   '@jridgewell/resolve-uri@3.1.3':
     resolution: {integrity: sha512-lhTtjtoEArWBjismtfS761S9Hlyn+nIZqOZVYoZ1Xn82PMNMVnk+jj/NhC4fAXGTs7ydONcJiR5vyQBTMDu27g==}
@@ -611,6 +648,9 @@ packages:
 
   '@types/estree@1.0.11':
     resolution: {integrity: sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==}
+
+  '@types/semver@7.8.0':
+    resolution: {integrity: sha512-1mAINjtQCXXeLkJ9ehXkwOcBpqtLxiVtKhpUf83DdRNdQKV0iXZpaHYqRr7nj+wvxuJzoAmAwXI+sCNMv1CzLQ==}
 
   '@typescript/typescript-aix-ppc64@7.1.2':
     resolution: {integrity: sha512-YsNgZa+GznqU44qLeZgixR7cwSCJO9WHuI0bf7CtPV8Z1knfzy5kIU/I+P5b4BLtNNLyz6OAbDHLzCFN+jJLpg==}
@@ -1148,6 +1188,11 @@ packages:
   react-is@17.0.2:
     resolution: {integrity: sha512-w2GsyukL62IJnlaff/nRegPQR94C/XXamvMWmSHRJ4y7Ts/4ocGRmTHvOs8PSE6pB3dWOrD/nueuU5sduBsQ4w==}
 
+  semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
+    engines: {node: '>=10'}
+    hasBin: true
+
   sirv@3.0.2:
     resolution: {integrity: sha512-2wcC/oGxHis/BoHkkPwldgiPSYcpZK3JU28WoMVv55yHJgcZ8rlXvuG9iZggz+sU1d4bRgIGASwyWqjxu3FM0g==}
     engines: {node: '>=18'}
@@ -1300,6 +1345,14 @@ snapshots:
     transitivePeerDependencies:
       - eslint
       - eslint-plugin-perfectionist
+
+  '@finos/fdc3-context@3.0.1': {}
+
+  '@finos/fdc3-schema@3.0.1': {}
+
+  '@finos/fdc3-standard@3.0.1':
+    dependencies:
+      '@finos/fdc3-context': 3.0.1
 
   '@jridgewell/resolve-uri@3.1.3': {}
 
@@ -1494,6 +1547,8 @@ snapshots:
   '@types/deep-eql@4.0.2': {}
 
   '@types/estree@1.0.11': {}
+
+  '@types/semver@7.8.0': {}
 
   '@typescript/typescript-aix-ppc64@7.1.2':
     optional: true
@@ -1866,6 +1921,8 @@ snapshots:
       react-is: 17.0.2
 
   react-is@17.0.2: {}
+
+  semver@7.8.6: {}
 
   sirv@3.0.2:
     dependencies:

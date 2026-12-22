@@ -6,7 +6,11 @@ packages:
 catalogMode: prefer
 
 catalog:
+  "@finos/fdc3-schema": 3.0.1
+  "@finos/fdc3-standard": 3.0.1
   "@types/node": ^26.6.5
+  "@types/semver": ^7.8.0
+  semver: ^7.8.6
   typescript: ^7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
   vite-plus: 1.11.1
@@ -16,3 +20,6 @@ overrides:
 # mise manages Node and pnpm; stop pnpm from managing them too.
 runtimeOnFail: ignore
 pmOnFail: ignore
+permissions:
+  "@cloudflare/oxlint-config":
+    skills: true

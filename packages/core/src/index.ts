@@ -1,2 +1,10 @@
 /** The FDC3 Standard version this Desktop Agent implements. */
-export const FDC3_VERSION = "3.0";
+export { FDC3_VERSION } from "@finos/fdc3-standard";
+
+export { DesktopAgent, type ConnectResult, type DesktopAgentOptions } from "./agent.ts";
+export { AppDirectory, toAppMetadata, type AppDirectoryOptions } from "./directory/directory.ts";
+export { satisfiesFdc3Version } from "./directory/fdc3-version.ts";
+export type * from "./directory/types.ts";
+export { matchOriginAndPath, type IdentityMatcher } from "./identity.ts";
+export type { AppInstance } from "./instances.ts";
+export type { AgentMessage, DACP } from "./messages.ts";

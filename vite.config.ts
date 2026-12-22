@@ -5,11 +5,18 @@ export default defineConfig({
   staged: {
     "*": "vp check --fix",
   },
-  fmt: {},
+  fmt: {
+    // Generated code and schemas copied verbatim from the FDC3 spec.
+    ignorePatterns: ["**/*.generated.ts", "packages/*/schemas/**"],
+  },
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,
-    ignorePatterns: [...cloudflare.ignorePatterns, "**/worker-configuration.d.ts"],
+    ignorePatterns: [
+      ...cloudflare.ignorePatterns,
+      "**/worker-configuration.d.ts",
+      "**/*.generated.ts",
+    ],
     options: { typeCheck: true },
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: {

@@ -15,9 +15,17 @@
     "build": "vp pack",
     "dev": "vp pack --watch",
     "test": "vp test",
-    "check": "vp check"
+    "check": "vp check",
+    "generate:appd": "pnpm dlx --package openapi-typescript@7.13.0 --package typescript@5.9.3 openapi-typescript schemas/appd.schema.json -o src/directory/appd.generated.ts",
+    "update:appd": "curl -sfL https://fdc3.finos.org/schemas/3.0/appd.schema.json -o schemas/appd.schema.json && pnpm run generate:appd"
+  },
+  "dependencies": {
+    "@finos/fdc3-schema": "catalog:",
+    "@finos/fdc3-standard": "catalog:",
+    "semver": "catalog:"
   },
   "devDependencies": {
+    "@types/semver": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
   }
