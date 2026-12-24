@@ -16,3 +16,5 @@ vp run ready        # format, lint, type check, test and build
 vp run -r test      # run tests
 vp run -r build     # build all packages
 ```
+
+CI runs `pnpm run ready` on every pull request and on pushes to `master`, with the same mise-managed Node and pnpm versions.

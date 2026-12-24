@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  ready:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Installs the Node and pnpm versions pinned in package.json.
+      - uses: jdx/mise-action@v5
+        with:
+          # The default cache key only covers mise's own config files.
+          cache_key_prefix: mise-v1-${{ hashFiles('package.json') }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run ready
