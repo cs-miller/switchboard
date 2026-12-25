@@ -21,7 +21,6 @@ dist-ssr
 .vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json
-.idea
 .DS_Store
 *.suo
 *.ntvs*
@@ -31,3 +30,21 @@ dist-ssr
 
 # AI agent worktrees
 .claude/worktrees/
+
+# JetBrains: share project settings, ignore user-specific state
+.idea/**/workspace.xml
+.idea/**/tasks.xml
+.idea/**/usage.statistics.xml
+.idea/**/dictionaries
+.idea/**/shelf
+*.iws
+
+# JetBrains data sources
+.idea/**/dataSources/
+.idea/**/dataSources.ids
+.idea/**/dataSources.local.xml
+.idea/**/sqlDataSources.xml
+
+# JetBrains: mise plugin state and its machine-specific executable path
+.idea/mise.xml
+.idea/misc.xml
