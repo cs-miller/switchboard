@@ -1,12 +1,14 @@
-import { FDC3_VERSION, ResolveError } from "@finos/fdc3-standard";
+import { ChannelError, FDC3_VERSION, ResolveError } from "@finos/fdc3-standard";
 import type { ImplementationMetadata } from "@finos/fdc3-standard";
+import { Channels, isContext, RECOMMENDED_USER_CHANNELS } from "./channels.ts";
+import type { Channel, ContextMetadata, StoredContext } from "./channels.ts";
 import { AppDirectory, toAppMetadata } from "./directory/directory.ts";
 import type { DirectoryApp } from "./directory/types.ts";
 import { matchOriginAndPath, parseUrl } from "./identity.ts";
 import type { IdentityMatcher } from "./identity.ts";
 import { InstanceRegistry } from "./instances.ts";
 import type { AppInstance } from "./instances.ts";
-import { notImplementedResponse } from "./messages.ts";
+import { isAppRequestMessage, notImplementedResponse } from "./messages.ts";
 import type { DACP } from "./messages.ts";
 
 export interface DesktopAgentOptions {
@@ -18,6 +20,10 @@ export interface DesktopAgentOptions {
   identityMatcher?: IdentityMatcher;
   /** Called for each directory record that is left out, with the reason. */
   onExcludedApp?: (app: DirectoryApp, reason: string) => void;
+  /** The User Channels apps can join. Defaults to the FDC3 recommended set. */
+  userChannels?: Iterable<Channel>;
+  /** Called with each message that is not a well-formed request. Such messages are ignored. */
+  onInvalidMessage?: (instanceId: string, message: unknown) => void;
   uuid?: () => string;
   now?: () => Date;
 }
@@ -34,11 +40,13 @@ export type ConnectResult =
 export class DesktopAgent {
   readonly directory: AppDirectory;
   readonly #instances: InstanceRegistry;
+  readonly #channels: Channels;
   readonly #provider: string;
   readonly #providerVersion: string | undefined;
   readonly #identityMatcher: IdentityMatcher;
   readonly #uuid: () => string;
   readonly #now: () => Date;
+  readonly #onInvalidMessage: DesktopAgentOptions["onInvalidMessage"];
 
   constructor(options: DesktopAgentOptions) {
     this.directory = new AppDirectory(options.apps, {
@@ -51,6 +59,8 @@ export class DesktopAgent {
     this.#uuid = options.uuid ?? (() => crypto.randomUUID());
     this.#now = options.now ?? (() => new Date());
     this.#instances = new InstanceRegistry(this.#uuid);
+    this.#onInvalidMessage = options.onInvalidMessage;
+    this.#channels = new Channels(options.userChannels ?? RECOMMENDED_USER_CHANNELS);
   }
 
   /**
@@ -104,13 +114,35 @@ export class DesktopAgent {
   /** Forgets an instance, for example after WCP6Goodbye or when its window closes. */
   disconnect(instanceId: string): void {
     this.#instances.remove(instanceId);
+    this.#channels.removeInstance(instanceId);
   }
 
-  /** Handles one request from a connected instance. Responses go through its `send`. */
-  async receive(instanceId: string, request: DACP.AppRequestMessage): Promise<void> {
+  /**
+   * Moves an instance to a User Channel, or out of its channel when `channelId` is null,
+   * as `fdc3.joinUserChannel` and `fdc3.leaveCurrentChannel` do. For hosts, such as a
+   * channel selector UI. Returns false if there is no such instance or User Channel.
+   */
+  joinUserChannel(instanceId: string, channelId: string | null): boolean {
+    const instance = this.#instances.get(instanceId);
+    if (!instance || !this.#changeMembership(instance, channelId)) {
+      return false;
+    }
+    this.#deliverCurrentContext(instance);
+    return true;
+  }
+
+  /**
+   * Handles one message from a connected instance, as received from the wire.
+   * Responses and events go through the instances' `send`.
+   */
+  async receive(instanceId: string, request: unknown): Promise<void> {
     const instance = this.#instances.get(instanceId);
     if (!instance) {
       throw new Error(`No connected instance ${instanceId}`);
+    }
+    if (!isAppRequestMessage(request)) {
+      this.#onInvalidMessage?.(instanceId, request);
+      return;
     }
 
     switch (request.type) {
@@ -159,6 +191,180 @@ export class DesktopAgent {
           },
         });
       }
+      case "getUserChannelsRequest":
+        return instance.send({
+          type: "getUserChannelsResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: { userChannels: this.#channels.userChannels() },
+        });
+      case "getCurrentChannelRequest": {
+        const channelId = this.#channels.currentChannelId(instance.instanceId);
+        return instance.send({
+          type: "getCurrentChannelResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: { channel: channelId === null ? null : this.#channels.get(channelId)! },
+        });
+      }
+      case "joinUserChannelRequest": {
+        // The app's own client fetches the channel's current context for its listeners
+        // once the join succeeds, so the agent does not send it here.
+        const joined = this.#changeMembership(instance, request.payload.channelId);
+        return instance.send({
+          type: "joinUserChannelResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: joined ? {} : { error: ChannelError.NoChannelFound },
+        });
+      }
+      case "leaveCurrentChannelRequest":
+        this.#changeMembership(instance, null);
+        return instance.send({
+          type: "leaveCurrentChannelResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: {},
+        });
+      case "getOrCreateChannelRequest": {
+        const { channelId } = request.payload;
+        const meta = this.#responseMeta(instance, request);
+        if (typeof channelId !== "string" || channelId === "") {
+          return instance.send({
+            type: "getOrCreateChannelResponse",
+            meta,
+            payload: { error: ChannelError.CreationFailed },
+          });
+        }
+        const channel = this.#channels.getOrCreateAppChannel(channelId);
+        return instance.send({
+          type: "getOrCreateChannelResponse",
+          meta,
+          payload: channel ? { channel } : { error: ChannelError.AccessDenied },
+        });
+      }
+      case "addContextListenerRequest": {
+        const { channelId, contextType, contextTypes } = request.payload;
+        const meta = this.#responseMeta(instance, request);
+        const types = listenerContextTypes(contextType, contextTypes);
+        if (types === undefined) {
+          return instance.send({
+            type: "addContextListenerResponse",
+            meta,
+            payload: { error: ChannelError.InvalidArguments },
+          });
+        }
+        if (channelId !== null && !this.#channels.get(channelId)) {
+          return instance.send({
+            type: "addContextListenerResponse",
+            meta,
+            payload: { error: ChannelError.NoChannelFound },
+          });
+        }
+        const listenerUUID = this.#uuid();
+        this.#channels.addContextListener(listenerUUID, {
+          instanceId: instance.instanceId,
+          channelId,
+          contextTypes: types,
+        });
+        return instance.send({
+          type: "addContextListenerResponse",
+          meta,
+          payload: { listenerUUID },
+        });
+      }
+      case "contextListenerUnsubscribeRequest":
+        this.#channels.removeContextListener(instance.instanceId, request.payload.listenerUUID);
+        return instance.send({
+          type: "contextListenerUnsubscribeResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: {},
+        });
+      case "broadcastRequest": {
+        const { channelId, context, metadata } = request.payload;
+        const meta = this.#responseMeta(instance, request);
+        const error = !this.#channels.get(channelId)
+          ? ChannelError.NoChannelFound
+          : !isContext(context)
+            ? ChannelError.MalformedContext
+            : undefined;
+        if (error) {
+          return instance.send({ type: "broadcastResponse", meta, payload: { error } });
+        }
+        const stored = { context, metadata: this.#contextMetadata(instance, metadata) };
+        this.#channels.store(channelId, stored);
+        instance.send({ type: "broadcastResponse", meta, payload: {} });
+        for (const recipient of this.#channels.contextRecipients(channelId, context.type)) {
+          if (recipient !== instance.instanceId) {
+            this.#sendContext(this.#instances.get(recipient)!, channelId, stored);
+          }
+        }
+        return;
+      }
+      case "getCurrentContextRequest": {
+        const { channelId, contextType } = request.payload;
+        const meta = this.#responseMeta(instance, request);
+        if (!this.#channels.get(channelId)) {
+          return instance.send({
+            type: "getCurrentContextResponse",
+            meta,
+            payload: { error: ChannelError.NoChannelFound },
+          });
+        }
+        const stored = this.#channels.currentContext(channelId, contextType ?? null);
+        return instance.send({
+          type: "getCurrentContextResponse",
+          meta,
+          payload: stored ?? { context: null, metadata: null },
+        });
+      }
+      case "clearContextRequest": {
+        const { channelId } = request.payload;
+        const contextType = request.payload.contextType ?? null;
+        const meta = this.#responseMeta(instance, request);
+        if (!this.#channels.get(channelId)) {
+          return instance.send({
+            type: "clearContextResponse",
+            meta,
+            payload: { error: ChannelError.NoChannelFound },
+          });
+        }
+        this.#channels.clear(channelId, contextType);
+        instance.send({ type: "clearContextResponse", meta, payload: {} });
+        for (const recipient of this.#channels.eventRecipients(channelId, "CONTEXT_CLEARED")) {
+          if (recipient !== instance.instanceId) {
+            this.#instances.get(recipient)!.send({
+              type: "contextClearedEvent",
+              meta: this.#eventMeta(),
+              payload: { channelId, contextType },
+            });
+          }
+        }
+        return;
+      }
+      case "addEventListenerRequest": {
+        const { channelId, type } = request.payload;
+        const meta = this.#responseMeta(instance, request);
+        const error =
+          type !== null && type !== "USER_CHANNEL_CHANGED" && type !== "CONTEXT_CLEARED"
+            ? ChannelError.InvalidArguments
+            : channelId !== null && !this.#channels.get(channelId)
+              ? ChannelError.NoChannelFound
+              : undefined;
+        if (error) {
+          return instance.send({ type: "addEventListenerResponse", meta, payload: { error } });
+        }
+        const listenerUUID = this.#uuid();
+        this.#channels.addEventListener(listenerUUID, {
+          instanceId: instance.instanceId,
+          channelId,
+          type,
+        });
+        return instance.send({ type: "addEventListenerResponse", meta, payload: { listenerUUID } });
+      }
+      case "eventListenerUnsubscribeRequest":
+        this.#channels.removeEventListener(instance.instanceId, request.payload.listenerUUID);
+        return instance.send({
+          type: "eventListenerUnsubscribeResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: {},
+        });
       case "heartbeatAcknowledgementRequest":
         return;
       default:
@@ -167,6 +373,86 @@ export class DesktopAgent {
           notImplementedResponse(request, this.#responseMeta(instance, request)),
         );
     }
+  }
+
+  /**
+   * Applies a User Channel membership change and, if the instance listens for it, sends
+   * the channelChangedEvent. The spec requires that event to precede the response to
+   * joinUserChannel, so callers respond after this returns.
+   */
+  #changeMembership(instance: AppInstance, channelId: string | null): boolean {
+    if (channelId !== null && this.#channels.get(channelId)?.type !== "user") {
+      return false;
+    }
+    if (this.#channels.currentChannelId(instance.instanceId) === channelId) {
+      return true;
+    }
+    this.#channels.setMembership(instance.instanceId, channelId);
+    if (this.#channels.hasAgentLevelEventListener(instance.instanceId, "USER_CHANNEL_CHANGED")) {
+      instance.send({
+        type: "channelChangedEvent",
+        meta: this.#eventMeta(),
+        // newChannelId is deprecated but still allowed; send both for older proxies.
+        payload: { currentChannelId: channelId, newChannelId: channelId },
+      });
+    }
+    return true;
+  }
+
+  /**
+   * Sends an instance that the host moved to a User Channel the channel's current context
+   * for its DesktopAgent-level listeners. (When the app joins by itself, its client fetches
+   * the context instead; on a host-driven move it only learns of the new channel.) It sends
+   * the most recent context if one of them takes
+   * every type, and otherwise the current context of each type they listen for.
+   */
+  #deliverCurrentContext(instance: AppInstance): void {
+    const channelId = this.#channels.currentChannelId(instance.instanceId);
+    if (channelId === null) {
+      return;
+    }
+    const types = this.#channels.agentLevelContextTypes(instance.instanceId);
+    const contexts =
+      types === null
+        ? [this.#channels.currentContext(channelId, null)]
+        : [...types].map((type) => this.#channels.currentContext(channelId, type));
+    for (const stored of contexts) {
+      if (stored) {
+        this.#sendContext(instance, channelId, stored);
+      }
+    }
+  }
+
+  #sendContext(instance: AppInstance, channelId: string, stored: StoredContext): void {
+    instance.send({
+      type: "broadcastEvent",
+      meta: this.#eventMeta(),
+      payload: { channelId, context: stored.context, metadata: stored.metadata },
+    });
+  }
+
+  /**
+   * The metadata delivered with a context. The agent sets `source` and `timestamp`
+   * itself, keeps the app's `traceId` or generates one, and passes `signature`,
+   * `antiReplay` and `custom` through untouched. Anything else the app sent is dropped.
+   */
+  #contextMetadata(
+    instance: AppInstance,
+    provided: DACP.AppProvidableContextMetadata | undefined,
+  ): ContextMetadata {
+    const traceId = provided?.traceId;
+    return {
+      source: { appId: instance.appId, instanceId: instance.instanceId },
+      timestamp: this.#now(),
+      traceId: typeof traceId === "string" && traceId !== "" ? traceId : this.#uuid(),
+      ...(provided?.signature !== undefined && { signature: provided.signature }),
+      ...(provided?.antiReplay !== undefined && { antiReplay: provided.antiReplay }),
+      ...(provided?.custom !== undefined && { custom: provided.custom }),
+    };
+  }
+
+  #eventMeta(): DACP.AgentEventMessageMeta {
+    return { eventUuid: this.#uuid(), timestamp: this.#now() };
   }
 
   #responseMeta(instance: AppInstance, request: DACP.AppRequestMessage) {
@@ -190,4 +476,29 @@ export class DesktopAgent {
       appMetadata: toAppMetadata(app, instanceId),
     };
   }
+}
+
+/**
+ * The context types a new listener takes: `null` for every type, or `undefined` when the
+ * request is invalid. Exactly one of `contextType` and `contextTypes` must be given, and
+ * `contextTypes` must be a non-empty array of strings.
+ */
+function listenerContextTypes(
+  contextType: string | null | undefined,
+  contextTypes: Array<string> | undefined,
+): ReadonlyArray<string> | null | undefined {
+  if ((contextType === undefined) === (contextTypes === undefined)) {
+    return undefined;
+  }
+  if (contextTypes === undefined) {
+    if (contextType === null) {
+      return null;
+    }
+    return typeof contextType === "string" ? [contextType] : undefined;
+  }
+  return Array.isArray(contextTypes) &&
+    contextTypes.length > 0 &&
+    contextTypes.every((type) => typeof type === "string")
+    ? contextTypes
+    : undefined;
 }
