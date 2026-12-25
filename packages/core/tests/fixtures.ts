@@ -50,6 +50,12 @@ export function identityRequest(
 
 type WithoutMeta<T> = T extends unknown ? Omit<T, "meta"> : never;
 
+/** The response message that answers request `M`. */
+type ResponseTo<M extends { type: string }> = Extract<
+  DACP.AgentResponseMessage,
+  { type: M["type"] extends `${infer Name}Request` ? `${Name}Response` : never }
+>;
+
 /** Connects an app by its directory URL and collects the messages sent to it. */
 export function connectApp(agent: DesktopAgent, url: string) {
   const inbox: Array<AgentMessage> = [];
@@ -63,11 +69,16 @@ export function connectApp(agent: DesktopAgent, url: string) {
   let request = 0;
 
   /** Sends a request and returns the response to it. */
-  async function call(message: WithoutMeta<DACP.AppRequestMessage>): Promise<AgentMessage> {
-    const requestUuid = `${instanceId}-request-${++request}`;
-    await agent.receive(instanceId, { ...message, meta: { requestUuid, timestamp: new Date(0) } });
+  async function call<M extends WithoutMeta<DACP.AppRequestMessage>>(
+    message: M,
+  ): Promise<ResponseTo<M>> {
+    const requestUuid = await send(message);
+    const responseType = message.type.replace(/Request$/, "Response");
     const response = inbox.find(
-      (message) => "requestUuid" in message.meta && message.meta.requestUuid === requestUuid,
+      (received): received is ResponseTo<M> =>
+        received.type === responseType &&
+        "requestUuid" in received.meta &&
+        received.meta.requestUuid === requestUuid,
     );
     if (!response) {
       throw new Error(`No response to ${message.type}`);
@@ -75,5 +86,35 @@ export function connectApp(agent: DesktopAgent, url: string) {
     return response;
   }
 
-  return { ...result.payload, inbox, call };
+  /**
+   * Sends a message whose payload may not match its type, as a misbehaving app could,
+   * and returns the response's payload.
+   */
+  async function callUnchecked(type: DACP.AppRequestMessage["type"], payload: unknown) {
+    const requestUuid = await send({ type, payload });
+    const response = inbox.find(
+      (received) => "requestUuid" in received.meta && received.meta.requestUuid === requestUuid,
+    );
+    if (!response) {
+      throw new Error(`No response to ${type}`);
+    }
+    return response.payload;
+  }
+
+  async function send(message: { type: string; payload: unknown }): Promise<string> {
+    const requestUuid = `${instanceId}-request-${++request}`;
+    await agent.receive(instanceId, { ...message, meta: { requestUuid, timestamp: new Date(0) } });
+    return requestUuid;
+  }
+
+  /** The messages of one type received so far. */
+  function received<T extends AgentMessage["type"]>(
+    type: T,
+  ): Array<Extract<AgentMessage, { type: T }>> {
+    return inbox.filter(
+      (message): message is Extract<AgentMessage, { type: T }> => message.type === type,
+    );
+  }
+
+  return { ...result.payload, inbox, call, callUnchecked, received };
 }
