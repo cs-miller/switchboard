@@ -8,6 +8,7 @@ import { matchOriginAndPath, parseUrl } from "./identity.ts";
 import type { IdentityMatcher } from "./identity.ts";
 import { InstanceRegistry } from "./instances.ts";
 import type { AppInstance } from "./instances.ts";
+import { Intents } from "./intents.ts";
 import { isAppRequestMessage, notImplementedResponse } from "./messages.ts";
 import type { DACP } from "./messages.ts";
 
@@ -41,6 +42,7 @@ export class DesktopAgent {
   readonly directory: AppDirectory;
   readonly #instances: InstanceRegistry;
   readonly #channels: Channels;
+  readonly #intents: Intents;
   readonly #provider: string;
   readonly #providerVersion: string | undefined;
   readonly #identityMatcher: IdentityMatcher;
@@ -59,6 +61,7 @@ export class DesktopAgent {
     this.#uuid = options.uuid ?? (() => crypto.randomUUID());
     this.#now = options.now ?? (() => new Date());
     this.#instances = new InstanceRegistry(this.#uuid);
+    this.#intents = new Intents(this.directory, this.#instances);
     this.#onInvalidMessage = options.onInvalidMessage;
     this.#channels = new Channels(options.userChannels ?? RECOMMENDED_USER_CHANNELS);
   }
@@ -115,6 +118,7 @@ export class DesktopAgent {
   disconnect(instanceId: string): void {
     this.#instances.remove(instanceId);
     this.#channels.removeInstance(instanceId);
+    this.#intents.removeInstance(instanceId);
   }
 
   /**
@@ -365,6 +369,72 @@ export class DesktopAgent {
           meta: this.#responseMeta(instance, request),
           payload: {},
         });
+      case "findIntentRequest": {
+        const { intent, context, resultType } = request.payload;
+        const meta = this.#responseMeta(instance, request);
+        const error =
+          context !== undefined && !isContext(context)
+            ? ResolveError.MalformedContext
+            : !isName(intent) || (resultType !== undefined && !isName(resultType))
+              ? ResolveError.InvalidArguments
+              : undefined;
+        if (error) {
+          return instance.send({ type: "findIntentResponse", meta, payload: { error } });
+        }
+        const appIntent = this.#intents.find(intent, { contextType: context?.type, resultType });
+        return instance.send({
+          type: "findIntentResponse",
+          meta,
+          payload: appIntent ? { appIntent } : { error: ResolveError.NoAppsFound },
+        });
+      }
+      case "findIntentsByContextRequest": {
+        const { context, resultType } = request.payload;
+        const meta = this.#responseMeta(instance, request);
+        const error = !isContext(context)
+          ? ResolveError.MalformedContext
+          : resultType !== undefined && !isName(resultType)
+            ? ResolveError.InvalidArguments
+            : undefined;
+        if (error) {
+          return instance.send({ type: "findIntentsByContextResponse", meta, payload: { error } });
+        }
+        const appIntents = this.#intents.findAll({ contextType: context.type, resultType });
+        return instance.send({
+          type: "findIntentsByContextResponse",
+          meta,
+          payload: appIntents.length > 0 ? { appIntents } : { error: ResolveError.NoAppsFound },
+        });
+      }
+      case "addIntentListenerRequest": {
+        const { intent, contextTypes } = request.payload;
+        const meta = this.#responseMeta(instance, request);
+        if (!isName(intent) || (contextTypes !== undefined && !isTypeList(contextTypes))) {
+          return instance.send({
+            type: "addIntentListenerResponse",
+            meta,
+            payload: { error: ResolveError.InvalidArguments },
+          });
+        }
+        const listenerUUID = this.#uuid();
+        const added = this.#intents.addListener(listenerUUID, {
+          instanceId: instance.instanceId,
+          intent,
+          contextTypes: contextTypes ?? null,
+        });
+        return instance.send({
+          type: "addIntentListenerResponse",
+          meta,
+          payload: added ? { listenerUUID } : { error: ResolveError.IntentListenerConflict },
+        });
+      }
+      case "intentListenerUnsubscribeRequest":
+        this.#intents.removeListener(instance.instanceId, request.payload.listenerUUID);
+        return instance.send({
+          type: "intentListenerUnsubscribeResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: {},
+        });
       case "heartbeatAcknowledgementRequest":
         return;
       default:
@@ -496,9 +566,17 @@ function listenerContextTypes(
     }
     return typeof contextType === "string" ? [contextType] : undefined;
   }
-  return Array.isArray(contextTypes) &&
-    contextTypes.length > 0 &&
-    contextTypes.every((type) => typeof type === "string")
-    ? contextTypes
-    : undefined;
+  return isTypeList(contextTypes) ? contextTypes : undefined;
+}
+
+/** Whether a value is a non-empty array of strings, as a listener's context types must be. */
+function isTypeList(types: Array<string>): boolean {
+  return (
+    Array.isArray(types) && types.length > 0 && types.every((type) => typeof type === "string")
+  );
+}
+
+/** Whether a value is a non-empty string, as an intent name or result type must be. */
+function isName(value: unknown): value is string {
+  return typeof value === "string" && value !== "";
 }

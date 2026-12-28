@@ -16,4 +16,5 @@ export { satisfiesFdc3Version } from "./directory/fdc3-version.ts";
 export type * from "./directory/types.ts";
 export { matchOriginAndPath, type IdentityMatcher } from "./identity.ts";
 export type { AppInstance } from "./instances.ts";
+export type { AppIntent } from "./intents.ts";
 export type { AgentMessage, DACP } from "./messages.ts";
