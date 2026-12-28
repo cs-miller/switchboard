@@ -6,6 +6,7 @@ packages:
 catalogMode: prefer
 
 catalog:
+  "@finos/fdc3-agent-proxy": 3.0.1
   "@finos/fdc3-schema": 3.0.1
   "@finos/fdc3-standard": 3.0.1
   "@types/node": ^26.6.5
@@ -23,3 +24,8 @@ pmOnFail: ignore
 permissions:
   "@cloudflare/oxlint-config":
     skills: true
+packageExtensions:
+  # @finos/fdc3-agent-proxy 3.0.1 imports uuid at runtime but lists it only as a devDependency.
+  "@finos/fdc3-agent-proxy@3.0.1":
+    dependencies:
+      uuid: ^14.0.3
