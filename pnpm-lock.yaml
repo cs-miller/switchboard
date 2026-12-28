@@ -183,6 +183,9 @@ settings:
 
 catalogs:
   default:
+    '@finos/fdc3-agent-proxy':
+      specifier: 3.0.1
+      version: 3.0.1
     '@finos/fdc3-schema':
       specifier: 3.0.1
       version: 3.0.1
@@ -204,6 +207,8 @@ catalogs:
 
 overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@8.4.4001
+
+packageExtensionsChecksum: sha256-iOmhpgUZtZju7rIppkiuN9YtaqjcblRho4qz0jFFH40=
 
 importers:
 
@@ -228,6 +233,9 @@ importers:
         specifier: 'catalog:'
         version: 7.8.6
     devDependencies:
+      '@finos/fdc3-agent-proxy':
+        specifier: 'catalog:'
+        version: 3.0.1
       '@types/semver':
         specifier: 'catalog:'
         version: 7.8.0
@@ -269,6 +277,10 @@ packages:
         optional: true
       vite-plus:
         optional: true
+
+  '@finos/fdc3-agent-proxy@3.0.1':
+    resolution: {integrity: sha512-YVkH7BcIcn9SBz3HaIRBxPSUChNuK7gZfUXvgyMNTrmw9RGQl2uVlSEk6QqHQluUnmNH8ybJnsMOwaXOkX+Rhw==}
+    engines: {node: '>=22'}
 
   '@finos/fdc3-context@3.0.1':
     resolution: {integrity: sha512-tGIaUbLCOubjD37Vf8ZeVpczyZEf4Y0wxDtLJLRbEtTVOouCt2udMRj1bBVL+Pm4JE7GBrpNqogRX82d477XWg==}
@@ -1238,6 +1250,10 @@ packages:
     engines: {node: '>=16.20.0'}
     hasBin: true
 
+  uuid@14.0.3:
+    resolution: {integrity: sha512-Sc5u1VVln93y1Xnz4R+CunOZc7R9LUcTmhj7Rc7Eg3HVcf7rVn2FOoa812fe0W8p3jD7xeoGSYbfqCGGH2B6xw==}
+    hasBin: true
+
   vite-plus@1.11.1:
     resolution: {integrity: sha512-OuceBTtymAhFZ53WTkTCY9WxgcQ9sGMwmzl7ES6JbsfeKHWDc83R7aZ0hsqbYd1848UeijVzNmt5vTSAjVIIXA==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
@@ -1345,6 +1361,12 @@ snapshots:
     transitivePeerDependencies:
       - eslint
       - eslint-plugin-perfectionist
+
+  '@finos/fdc3-agent-proxy@3.0.1':
+    dependencies:
+      '@finos/fdc3-schema': 3.0.1
+      '@finos/fdc3-standard': 3.0.1
+      uuid: 14.0.3
 
   '@finos/fdc3-context@3.0.1': {}
 
@@ -1983,6 +2005,8 @@ snapshots:
       '@typescript/typescript-sunos-x64': 7.1.2
       '@typescript/typescript-win32-arm64': 7.1.2
       '@typescript/typescript-win32-x64': 7.1.2
+
+  uuid@14.0.3: {}
 
   vite-plus@1.11.1(@vitest/ui@5.1.2)(typescript@7.1.2):
     dependencies:

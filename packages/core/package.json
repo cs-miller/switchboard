@@ -25,6 +25,7 @@
     "semver": "catalog:"
   },
   "devDependencies": {
+    "@finos/fdc3-agent-proxy": "catalog:",
     "@types/semver": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
