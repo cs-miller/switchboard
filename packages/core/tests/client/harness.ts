@@ -17,6 +17,7 @@ import { BrowserTypesCore } from "@finos/fdc3-schema";
 import { LogLevel } from "@finos/fdc3-standard";
 import type {
   AppIdentifier,
+  AppIntent,
   Channel,
   ChannelSelector,
   DesktopAgent as FDC3,
@@ -146,12 +147,24 @@ export class RecordingChannelSelector implements ChannelSelector {
   }
 }
 
-/** Intents arrive in slice 3; until then any attempt to resolve one fails the test. */
-class UnavailableIntentResolver implements IntentResolver {
+type ClientIntentChoice = Awaited<ReturnType<IntentResolver["chooseIntent"]>>;
+
+/**
+ * Stands in for an intent resolver injected by the agent. It records the options the client
+ * shows, and `choose` acts as the user picking one, or cancelling by returning nothing.
+ */
+export class RecordingIntentResolver implements IntentResolver {
+  readonly requests: Array<Array<AppIntent>> = [];
+  choose: (appIntents: Array<AppIntent>) => ClientIntentChoice = () => {
+    throw new Error("The test did not expect the intent resolver to open");
+  };
+
   async connect(): Promise<void> {}
   async disconnect(): Promise<void> {}
-  async chooseIntent(): Promise<void> {
-    throw new Error("No intent resolver in these tests");
+
+  async chooseIntent(appIntents: Array<AppIntent>): Promise<ClientIntentChoice> {
+    this.requests.push(appIntents);
+    return this.choose(appIntents);
   }
 }
 
@@ -164,6 +177,7 @@ export interface TestClient {
   appId: string;
   instanceId: string;
   channelSelector: RecordingChannelSelector;
+  intentResolver: RecordingIntentResolver;
   /** Errors the agent raised while handling this client's messages. */
   errors: Array<unknown>;
 }
@@ -190,7 +204,7 @@ export async function connectClient(agent: DesktopAgent, url: string): Promise<T
   link.messaging = messaging;
 
   const channelSelector = new RecordingChannelSelector();
-  const intentResolver = new UnavailableIntentResolver();
+  const intentResolver = new RecordingIntentResolver();
   const heartbeat = new DefaultHeartbeatSupport(messaging);
   const channels = new DefaultChannelSupport(messaging, channelSelector, TIMEOUT_MS);
   const intents = new DefaultIntentSupport(messaging, intentResolver, TIMEOUT_MS, TIMEOUT_MS);
@@ -216,6 +230,7 @@ export async function connectClient(agent: DesktopAgent, url: string): Promise<T
     appId,
     instanceId,
     channelSelector,
+    intentResolver,
     errors,
   };
 }
