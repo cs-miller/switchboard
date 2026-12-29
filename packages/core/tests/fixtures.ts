@@ -10,6 +10,14 @@ export const apps: Array<DirectoryApp> = [
     version: "1.2.0",
     description: "Charts instruments",
     icons: [{ src: "https://chart.example.com/icon.png" }],
+    interop: {
+      intents: {
+        listensFor: {
+          ViewChart: { contexts: ["fdc3.instrument", "fdc3.instrumentList"] },
+          StreamPrice: { contexts: ["fdc3.instrument"], resultType: "channel<fdc3.valuation>" },
+        },
+      },
+    },
   },
   {
     appId: "blotter",
@@ -17,6 +25,15 @@ export const apps: Array<DirectoryApp> = [
     type: "web",
     details: { url: "https://blotter.example.com/" },
     fdc3Version: "^3.0",
+    interop: {
+      intents: {
+        listensFor: {
+          ViewChart: { contexts: ["fdc3.instrument"] },
+          StreamPrice: { contexts: ["fdc3.instrument"], resultType: "channel" },
+          CreateOrder: { contexts: ["fdc3.instrument"], resultType: "fdc3.order" },
+        },
+      },
+    },
   },
   {
     appId: "legacy",
@@ -24,6 +41,7 @@ export const apps: Array<DirectoryApp> = [
     type: "web",
     details: { url: "https://legacy.example.com/" },
     fdc3Version: "<=2.2",
+    interop: { intents: { listensFor: { ViewChart: { contexts: ["fdc3.instrument"] } } } },
   },
 ];
 
@@ -57,9 +75,13 @@ type ResponseTo<M extends { type: string }> = Extract<
 >;
 
 /** Connects an app by its directory URL and collects the messages sent to it. */
-export function connectApp(agent: DesktopAgent, url: string) {
+export function connectApp(
+  agent: DesktopAgent,
+  url: string,
+  previous?: { instanceId: string; instanceUuid: string },
+) {
   const inbox: Array<AgentMessage> = [];
-  const result = agent.connect(identityRequest(url), new URL(url).origin, (message) => {
+  const result = agent.connect(identityRequest(url, previous), new URL(url).origin, (message) => {
     inbox.push(message);
   });
   if (result.type !== "WCP5ValidateAppIdentityResponse") {

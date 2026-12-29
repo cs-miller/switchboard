@@ -1,0 +1,151 @@
+import { toAppMetadata } from "./directory/directory.ts";
+import type { AppDirectory } from "./directory/directory.ts";
+import type { DirectoryApp, DirectoryIntent } from "./directory/types.ts";
+import type { InstanceRegistry } from "./instances.ts";
+import type { DACP } from "./messages.ts";
+
+export type AppIntent = DACP.AppIntent;
+
+interface IntentListener {
+  instanceId: string;
+  intent: string;
+  /** `null` listens for every context type. */
+  contextTypes: ReadonlyArray<string> | null;
+}
+
+/** What an app must support to be found. An absent field does not restrict the search. */
+export interface IntentCriteria {
+  contextType?: string | undefined;
+  /** A context type, `channel` for any channel, or `channel<type>` for one carrying that type. */
+  resultType?: string | undefined;
+}
+
+/**
+ * The intents apps can handle: those declared in the App Directory, and those running
+ * instances have added listeners for. Like `Channels`, it knows nothing about messages.
+ */
+export class Intents {
+  readonly #directory: AppDirectory;
+  readonly #instances: InstanceRegistry;
+  readonly #listeners = new Map<string, IntentListener>();
+
+  constructor(directory: AppDirectory, instances: InstanceRegistry) {
+    this.#directory = directory;
+    this.#instances = instances;
+  }
+
+  /**
+   * Adds a listener. Returns false, adding nothing, if it conflicts with one the instance
+   * already has for the intent: either takes every context type, or their types overlap.
+   */
+  addListener(listenerId: string, listener: IntentListener): boolean {
+    for (const existing of this.#listeners.values()) {
+      if (
+        existing.instanceId === listener.instanceId &&
+        existing.intent === listener.intent &&
+        (existing.contextTypes === null ||
+          listener.contextTypes === null ||
+          existing.contextTypes.some((type) => listener.contextTypes!.includes(type)))
+      ) {
+        return false;
+      }
+    }
+    this.#listeners.set(listenerId, listener);
+    return true;
+  }
+
+  /** Removes a listener the instance owns. Returns false if it has no such listener. */
+  removeListener(instanceId: string, listenerId: string): boolean {
+    if (this.#listeners.get(listenerId)?.instanceId !== instanceId) {
+      return false;
+    }
+    return this.#listeners.delete(listenerId);
+  }
+
+  /** Forgets an instance's listeners, for example when it disconnects. */
+  removeInstance(instanceId: string): void {
+    for (const [id, listener] of this.#listeners) {
+      if (listener.instanceId === instanceId) {
+        this.#listeners.delete(id);
+      }
+    }
+  }
+
+  /**
+   * The apps and instances that can handle an intent, or `undefined` if there are none.
+   * An app is listed when its directory record declares the intent, and each of its
+   * running instances when it has a listener the intent could be delivered to. An
+   * instance may listen for an intent its app does not declare; then only it is listed.
+   */
+  find(intent: string, criteria: IntentCriteria): AppIntent | undefined {
+    const apps = this.#directory.all().flatMap((app) => this.#handlers(app, intent, criteria));
+    return apps.length > 0 ? { intent: { name: intent }, apps } : undefined;
+  }
+
+  /** Every intent that {@link find} finds a handler for. */
+  findAll(criteria: IntentCriteria): Array<AppIntent> {
+    const names = new Set<string>();
+    for (const app of this.#directory.all()) {
+      for (const name of Object.keys(app.interop?.intents?.listensFor ?? {})) {
+        names.add(name);
+      }
+    }
+    for (const { intent } of this.#listeners.values()) {
+      names.add(intent);
+    }
+    return [...names].flatMap((name) => this.find(name, criteria) ?? []);
+  }
+
+  #handlers(
+    app: DirectoryApp,
+    intent: string,
+    { contextType, resultType }: IntentCriteria,
+  ): AppIntent["apps"] {
+    const declared = declaredIntent(app, intent);
+    if (resultType !== undefined && !returnsType(declared?.resultType, resultType)) {
+      return [];
+    }
+    const declaresContext =
+      declared !== undefined &&
+      (contextType === undefined || declared.contexts.includes(contextType));
+    const result = declared?.resultType !== undefined && { resultType: declared.resultType };
+
+    const handlers: AppIntent["apps"] = [];
+    if (declaresContext) {
+      handlers.push({ ...toAppMetadata(app), ...result });
+    }
+    for (const { instanceId } of this.#instances.ofApp(app.appId)) {
+      const canDeliver = this.#listenersOf(instanceId, intent).some(({ contextTypes }) =>
+        // A listener for every type says nothing about which types the app supports, so the
+        // app's declaration decides, if it has one.
+        contextTypes === null
+          ? declared === undefined || declaresContext
+          : contextType === undefined || contextTypes.includes(contextType),
+      );
+      if (canDeliver) {
+        handlers.push({ ...toAppMetadata(app, instanceId), ...result });
+      }
+    }
+    return handlers;
+  }
+
+  #listenersOf(instanceId: string, intent: string): Array<IntentListener> {
+    return [...this.#listeners.values()].filter(
+      (listener) => listener.instanceId === instanceId && listener.intent === intent,
+    );
+  }
+}
+
+function declaredIntent(app: DirectoryApp, intent: string): DirectoryIntent | undefined {
+  const listensFor = app.interop?.intents?.listensFor;
+  // Intent names come from apps, so names such as "constructor" must not find inherited properties.
+  return listensFor && Object.hasOwn(listensFor, intent) ? listensFor[intent] : undefined;
+}
+
+/** Whether a declared result type satisfies a requested one; `channel` accepts any channel. */
+function returnsType(declared: string | undefined, requested: string): boolean {
+  return (
+    declared === requested ||
+    (requested === "channel" && declared !== undefined && /^channel<.*>$/.test(declared))
+  );
+}
