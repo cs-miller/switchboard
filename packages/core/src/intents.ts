@@ -185,7 +185,8 @@ function returnsType(declared: string | undefined, requested: string): boolean {
 /**
  * Narrows the handlers found for a raised intent to the running instances it could be
  * delivered to, or gives the error to report when there are none. The agent cannot launch
- * apps yet, so an app that is not running, or a request for a new instance, is an error.
+ * apps yet, so where it would have to, the error is `ResolverUnavailable`: FDC3 has no "not
+ * implemented" error, and defines this one as the agent being unable to handle the request.
  */
 export function runningHandlers(
   found: Array<AppIntent>,
@@ -198,16 +199,18 @@ export function runningHandlers(
   const running = keepApps(matching, (app) =>
     instanceId === undefined ? app.instanceId !== undefined : app.instanceId === instanceId,
   );
-  if (running.length > 0 && newInstance !== true) {
+  if (newInstance === true) {
+    return ResolveError.ResolverUnavailable;
+  }
+  if (running.length > 0) {
     return running;
   }
-  if (newInstance !== true && instanceId !== undefined) {
+  if (instanceId !== undefined) {
     return ResolveError.IntentDeliveryFailed;
   }
-  if (newInstance === false) {
-    return ResolveError.TargetInstanceUnavailable;
-  }
-  return appId === undefined ? ResolveError.NoAppsFound : ResolveError.TargetAppUnavailable;
+  return newInstance === false
+    ? ResolveError.TargetInstanceUnavailable
+    : ResolveError.ResolverUnavailable;
 }
 
 /** Filters each intent's apps, dropping the intents left with none. */

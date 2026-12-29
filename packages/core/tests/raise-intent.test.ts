@@ -146,14 +146,13 @@ describe("raiseIntent", () => {
   });
 
   describe("fails", () => {
-    test("with NoAppsFound when nothing handles the intent or context, or nothing is running", async () => {
+    test("with NoAppsFound when nothing handles the intent or context", async () => {
       const { blotter } = await setUp();
       const error = { error: "NoAppsFound" };
 
       expect(await raise(blotter, { intent: "Unknown" })).toEqual(error);
       expect(await raise(blotter, { context: CONTACT })).toEqual(error);
       expect(await raise(blotter, { context: CONTACT, app: { appId: "chart" } })).toEqual(error);
-      expect(await raise(blotter, { intent: "StreamPrice" })).toEqual(error);
     });
 
     test("when the target is unknown or gone", async () => {
@@ -180,18 +179,22 @@ describe("raiseIntent", () => {
       expect(await raise(blotter, { app: { appId, instanceId } })).toEqual({
         error: "IntentDeliveryFailed",
       });
-      expect(await raise(blotter, { app: { appId } })).toEqual({ error: "TargetAppUnavailable" });
       expect(await raise(blotter, { app: { appId }, newInstance: false })).toEqual({
         error: "TargetInstanceUnavailable",
       });
     });
 
-    test("when a new instance is required, as the agent cannot launch one", async () => {
+    test("with ResolverUnavailable when it would have to launch an app", async () => {
       const { blotter, chart } = await setUp();
+      const error = { error: "ResolverUnavailable" };
 
-      expect(await raise(blotter, { app: { appId: "chart" }, newInstance: true })).toEqual({
-        error: "TargetAppUnavailable",
-      });
+      // Declared, but nothing is listening.
+      expect(await raise(blotter, { intent: "StreamPrice" })).toEqual(error);
+      expect(await raise(blotter, { intent: "StreamPrice", app: { appId: "chart" } })).toEqual(
+        error,
+      );
+      expect(await raise(blotter, { newInstance: true })).toEqual(error);
+      expect(await raise(blotter, { app: { appId: "chart" }, newInstance: true })).toEqual(error);
       expect(chart.received("intentEvent")).toEqual([]);
       expect(await raise(blotter, { app: { appId: "chart" }, newInstance: false })).toEqual(
         resolvedBy(chart),
