@@ -63,10 +63,14 @@ class InMemoryMessaging extends AbstractMessaging {
     this.#errors = errors;
   }
 
-  /** Delivers a message from the agent to the client's listeners. */
+  /**
+   * Delivers a message from the agent to the client's listeners. As with a MessagePort, each
+   * message is a task of its own, so the client finishes handling one before the next arrives.
+   * It relies on that: it starts waiting for an intent's result only once raiseIntent resolves.
+   */
   deliver(message: AgentMessage): void {
     const copy = structuredClone(message);
-    queueMicrotask(() => {
+    setTimeout(() => {
       if (!this.#connected) {
         return;
       }
@@ -75,7 +79,7 @@ class InMemoryMessaging extends AbstractMessaging {
           listener.action(copy);
         }
       }
-    });
+    }, 0);
   }
 
   createUUID(): string {
