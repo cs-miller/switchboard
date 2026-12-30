@@ -1,5 +1,5 @@
 import { DesktopAgent } from "../src/index.ts";
-import type { AgentMessage, DACP, DirectoryApp } from "../src/index.ts";
+import type { AgentMessage, DACP, DesktopAgentOptions, DirectoryApp } from "../src/index.ts";
 
 export const apps: Array<DirectoryApp> = [
   {
@@ -45,13 +45,14 @@ export const apps: Array<DirectoryApp> = [
   },
 ];
 
-export function createAgent(): DesktopAgent {
+export function createAgent(options: Partial<DesktopAgentOptions> = {}): DesktopAgent {
   let next = 0;
   return new DesktopAgent({
     apps,
     providerVersion: "0.0.0",
     uuid: () => `uuid-${++next}`,
     now: () => new Date(0),
+    ...options,
   });
 }
 

@@ -1,3 +1,4 @@
+import { ResolveError } from "@finos/fdc3-standard";
 import { toAppMetadata } from "./directory/directory.ts";
 import type { AppDirectory } from "./directory/directory.ts";
 import type { DirectoryApp, DirectoryIntent } from "./directory/types.ts";
@@ -18,6 +19,37 @@ export interface IntentCriteria {
   contextType?: string | undefined;
   /** A context type, `channel` for any channel, or `channel<type>` for one carrying that type. */
   resultType?: string | undefined;
+}
+
+/** A raised intent that more than one running instance could handle. */
+export interface IntentChoiceRequest {
+  /** The instance that raised the intent. */
+  source: DACP.AppIdentifier;
+  context: DACP.Context;
+  /**
+   * The options, each a running instance. There are several intents only when the app
+   * called `raiseIntentForContext`.
+   */
+  appIntents: Array<AppIntent>;
+}
+
+/** The option picked from an {@link IntentChoiceRequest}. */
+export interface IntentChoice {
+  intent: string;
+  instanceId: string;
+}
+
+/**
+ * Picks who handles an ambiguous intent, usually by asking the user. Return `null` if the
+ * user cancels. If it throws, the app is told that the resolver is unavailable.
+ */
+export type IntentResolver = (request: IntentChoiceRequest) => Promise<IntentChoice | null>;
+
+/** What the app that raised an intent asked for. */
+export interface IntentTarget {
+  appId?: string | undefined;
+  instanceId?: string | undefined;
+  newInstance?: boolean | undefined;
 }
 
 /**
@@ -148,4 +180,46 @@ function returnsType(declared: string | undefined, requested: string): boolean {
     declared === requested ||
     (requested === "channel" && declared !== undefined && /^channel<.*>$/.test(declared))
   );
+}
+
+/**
+ * Narrows the handlers found for a raised intent to the running instances it could be
+ * delivered to, or gives the error to report when there are none. The agent cannot launch
+ * apps yet, so where it would have to, the error is `ResolverUnavailable`: FDC3 has no "not
+ * implemented" error, and defines this one as the agent being unable to handle the request.
+ */
+export function runningHandlers(
+  found: Array<AppIntent>,
+  { appId, instanceId, newInstance }: IntentTarget,
+): Array<AppIntent> | ResolveError {
+  const matching = keepApps(found, (app) => appId === undefined || app.appId === appId);
+  if (matching.length === 0) {
+    return ResolveError.NoAppsFound;
+  }
+  const running = keepApps(matching, (app) =>
+    instanceId === undefined ? app.instanceId !== undefined : app.instanceId === instanceId,
+  );
+  if (newInstance === true) {
+    return ResolveError.ResolverUnavailable;
+  }
+  if (running.length > 0) {
+    return running;
+  }
+  if (instanceId !== undefined) {
+    return ResolveError.IntentDeliveryFailed;
+  }
+  return newInstance === false
+    ? ResolveError.TargetInstanceUnavailable
+    : ResolveError.ResolverUnavailable;
+}
+
+/** Filters each intent's apps, dropping the intents left with none. */
+function keepApps(
+  appIntents: Array<AppIntent>,
+  keep: (app: AppIntent["apps"][number]) => boolean,
+): Array<AppIntent> {
+  return appIntents.flatMap(({ intent, apps }) => {
+    const kept = apps.filter(keep);
+    return kept.length > 0 ? [{ intent, apps: kept }] : [];
+  });
 }

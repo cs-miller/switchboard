@@ -8,7 +8,8 @@ import { matchOriginAndPath, parseUrl } from "./identity.ts";
 import type { IdentityMatcher } from "./identity.ts";
 import { InstanceRegistry } from "./instances.ts";
 import type { AppInstance } from "./instances.ts";
-import { Intents } from "./intents.ts";
+import { Intents, runningHandlers } from "./intents.ts";
+import type { AppIntent, IntentChoice, IntentResolver } from "./intents.ts";
 import { isAppRequestMessage, notImplementedResponse } from "./messages.ts";
 import type { DACP } from "./messages.ts";
 
@@ -25,6 +26,11 @@ export interface DesktopAgentOptions {
   userChannels?: Iterable<Channel>;
   /** Called with each message that is not a well-formed request. Such messages are ignored. */
   onInvalidMessage?: (instanceId: string, message: unknown) => void;
+  /**
+   * Picks who handles a raised intent when several running instances could. Without it, the
+   * options go back to the app, whose client shows the intent resolver injected into it.
+   */
+  resolveIntent?: IntentResolver;
   uuid?: () => string;
   now?: () => Date;
 }
@@ -49,6 +55,7 @@ export class DesktopAgent {
   readonly #uuid: () => string;
   readonly #now: () => Date;
   readonly #onInvalidMessage: DesktopAgentOptions["onInvalidMessage"];
+  readonly #resolveIntent: IntentResolver | undefined;
 
   constructor(options: DesktopAgentOptions) {
     this.directory = new AppDirectory(options.apps, {
@@ -63,6 +70,7 @@ export class DesktopAgent {
     this.#instances = new InstanceRegistry(this.#uuid);
     this.#intents = new Intents(this.directory, this.#instances);
     this.#onInvalidMessage = options.onInvalidMessage;
+    this.#resolveIntent = options.resolveIntent;
     this.#channels = new Channels(options.userChannels ?? RECOMMENDED_USER_CHANNELS);
   }
 
@@ -435,6 +443,40 @@ export class DesktopAgent {
           meta: this.#responseMeta(instance, request),
           payload: {},
         });
+      case "raiseIntentRequest": {
+        const { intent } = request.payload;
+        // Clients send fdc3.nothing for an omitted context; the spec asks the agent to as well.
+        const context = request.payload.context ?? { type: "fdc3.nothing" };
+        const outcome = await this.#raise(instance, request, context, () => {
+          if (!isName(intent)) {
+            return ResolveError.InvalidArguments;
+          }
+          const appIntent = this.#intents.find(intent, { contextType: context.type });
+          return appIntent ? [appIntent] : [];
+        });
+        if (!outcome) {
+          return;
+        }
+        return instance.send({
+          type: "raiseIntentResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: "appIntents" in outcome ? { appIntent: outcome.appIntents[0] } : outcome,
+        });
+      }
+      case "raiseIntentForContextRequest": {
+        const { context } = request.payload;
+        const outcome = await this.#raise(instance, request, context, () =>
+          this.#intents.findAll({ contextType: context.type }),
+        );
+        if (!outcome) {
+          return;
+        }
+        return instance.send({
+          type: "raiseIntentForContextResponse",
+          meta: this.#responseMeta(instance, request),
+          payload: outcome,
+        });
+      }
       case "heartbeatAcknowledgementRequest":
         return;
       default:
@@ -442,6 +484,116 @@ export class DesktopAgent {
         return instance.send(
           notImplementedResponse(request, this.#responseMeta(instance, request)),
         );
+    }
+  }
+
+  /**
+   * Resolves a raised intent to one running instance and delivers it there. Returns the
+   * resolution, the reason it failed, or the options when the app's client must pick one.
+   * Returns `undefined` if the app that raised it disconnected in the meantime.
+   *
+   * @param find Finds the handlers for the intent, once the context is known to be valid.
+   */
+  async #raise(
+    instance: AppInstance,
+    request: DACP.RaiseIntentRequest | DACP.RaiseIntentForContextRequest,
+    context: DACP.Context,
+    find: () => Array<AppIntent> | ResolveError,
+  ): Promise<RaiseOutcome | undefined> {
+    const { app, newInstance, metadata } = request.payload;
+    if (!isContext(context)) {
+      return { error: ResolveError.MalformedContext };
+    }
+    if (
+      (app !== undefined && !isAppIdentifier(app)) ||
+      (newInstance !== undefined && typeof newInstance !== "boolean")
+    ) {
+      return { error: ResolveError.InvalidArguments };
+    }
+    const appId = app && this.directory.get(app.appId)?.appId;
+    if (app && appId === undefined) {
+      return { error: ResolveError.TargetAppUnavailable };
+    }
+    const instanceId = app?.instanceId;
+    if (instanceId !== undefined && this.#instances.get(instanceId)?.appId !== appId) {
+      return { error: ResolveError.TargetInstanceUnavailable };
+    }
+
+    const found = find();
+    const options =
+      typeof found === "string"
+        ? found
+        : runningHandlers(found, { appId, instanceId, newInstance });
+    if (typeof options === "string") {
+      return { error: options };
+    }
+    const choice = await this.#choose(instance, context, options);
+    // Asking the user takes time, in which either instance may have gone.
+    if (this.#instances.get(instance.instanceId) !== instance) {
+      return undefined;
+    }
+    if (typeof choice === "string") {
+      return { error: choice };
+    }
+    if (choice === undefined) {
+      return { appIntents: options };
+    }
+
+    const target = this.#instances.get(choice.instanceId);
+    const listening = this.#intents
+      .find(choice.intent, { contextType: context.type })
+      ?.apps.some((handler) => handler.instanceId === choice.instanceId);
+    if (!target || !listening) {
+      return { error: ResolveError.TargetInstanceUnavailable };
+    }
+    target.send({
+      type: "intentEvent",
+      meta: this.#eventMeta(),
+      payload: {
+        intent: choice.intent,
+        context,
+        metadata: this.#contextMetadata(instance, metadata),
+        raiseIntentRequestUuid: request.meta.requestUuid,
+      },
+    });
+    return {
+      intentResolution: {
+        intent: choice.intent,
+        source: { appId: target.appId, instanceId: target.instanceId },
+      },
+    };
+  }
+
+  /**
+   * Picks one of the options: the only one there is, or else the host's choice. Returns
+   * `undefined` when there is a choice to make but the host does not make it.
+   */
+  async #choose(
+    instance: AppInstance,
+    context: DACP.Context,
+    appIntents: Array<AppIntent>,
+  ): Promise<IntentChoice | ResolveError | undefined> {
+    const choices = appIntents.flatMap(({ intent, apps }) =>
+      apps.map((app) => ({ intent: intent.name, instanceId: app.instanceId! })),
+    );
+    if (choices.length === 1) {
+      return choices[0];
+    }
+    if (!this.#resolveIntent) {
+      return undefined;
+    }
+    const source = { appId: instance.appId, instanceId: instance.instanceId };
+    try {
+      const picked = await this.#resolveIntent({ source, context, appIntents });
+      if (picked === null) {
+        return ResolveError.UserCancelled;
+      }
+      const offered = choices.find(
+        ({ intent, instanceId }) => intent === picked.intent && instanceId === picked.instanceId,
+      );
+      return offered ?? ResolveError.ResolverUnavailable;
+    } catch {
+      return ResolveError.ResolverUnavailable;
     }
   }
 
@@ -548,6 +700,12 @@ export class DesktopAgent {
   }
 }
 
+/** What came of raising an intent; `appIntents` holds the options when one must be picked. */
+type RaiseOutcome =
+  | { intentResolution: DACP.IntentResolution }
+  | { appIntents: Array<AppIntent> }
+  | { error: ResolveError };
+
 /**
  * The context types a new listener takes: `null` for every type, or `undefined` when the
  * request is invalid. Exactly one of `contextType` and `contextTypes` must be given, and
@@ -579,4 +737,17 @@ function isTypeList(types: Array<string>): boolean {
 /** Whether a value is a non-empty string, as an intent name or result type must be. */
 function isName(value: unknown): value is string {
   return typeof value === "string" && value !== "";
+}
+
+/** Whether a value identifies an app, or an instance of one. */
+function isAppIdentifier(value: unknown): value is DACP.AppIdentifier {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "appId" in value &&
+    typeof value.appId === "string" &&
+    (!("instanceId" in value) ||
+      value.instanceId === undefined ||
+      typeof value.instanceId === "string")
+  );
 }
