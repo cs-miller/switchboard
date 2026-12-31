@@ -50,9 +50,13 @@ async function setUp(options?: Parameters<typeof createAgent>[0]) {
 }
 
 /** Two charts listening, and a host resolver the test answers by hand. */
-async function setUpChoice(choose: (request: IntentChoiceRequest) => Promise<IntentChoice | null>) {
+async function setUpChoice(
+  choose: (request: IntentChoiceRequest) => Promise<IntentChoice | null>,
+  options?: Parameters<typeof createAgent>[0],
+) {
   const requests: Array<IntentChoiceRequest> = [];
   const first = await setUp({
+    ...options,
     resolveIntent: async (request) => {
       requests.push(request);
       return choose(request);
@@ -301,6 +305,21 @@ describe("a host's resolveIntent", () => {
 
     expect(await raise(blotter)).toEqual({ error });
     expect([...chart.received("intentEvent"), ...other.received("intentEvent")]).toEqual([]);
+  });
+
+  test("delivers with the time the intent was raised, not when the choice was made", async () => {
+    let time = 1;
+    const { choice, choose } = pendingChoice();
+    const { blotter, other } = await setUpChoice(async () => choice, { now: () => new Date(time) });
+
+    const raised = raise(blotter);
+    time = 2;
+    choose({ intent: "ViewChart", instanceId: other.instanceId });
+    await raised;
+
+    const [event] = other.received("intentEvent");
+    expect(event.payload.metadata.timestamp).toEqual(new Date(1));
+    expect(event.meta.timestamp).toEqual(new Date(2));
   });
 
   test("fails when the chosen instance disconnects during the choice", async () => {

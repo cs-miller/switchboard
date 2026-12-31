@@ -566,6 +566,8 @@ export class DesktopAgent {
     if (typeof options === "string") {
       return { error: options };
     }
+    // The timestamp is when the intent was raised, so take it before asking the user.
+    const contextMetadata = this.#contextMetadata(instance, metadata);
     const choice = await this.#choose(instance, context, options);
     // Asking the user takes time, in which either instance may have gone.
     if (this.#instances.get(instance.instanceId) !== instance) {
@@ -586,7 +588,6 @@ export class DesktopAgent {
       return { error: ResolveError.TargetInstanceUnavailable };
     }
     const meta = this.#eventMeta();
-    const contextMetadata = this.#contextMetadata(instance, metadata);
     this.#pendingResults.set(meta.eventUuid, {
       raiser: instance,
       request,
