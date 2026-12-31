@@ -9,6 +9,7 @@
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.2.0",
+    "@vitest/coverage-v8": "catalog:",
     "vite-plus": "catalog:"
   },
   "devEngines": {
