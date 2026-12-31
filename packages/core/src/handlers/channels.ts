@@ -1,6 +1,11 @@
 import { ChannelError } from "@finos/fdc3-standard";
 import { isContext } from "../channels.ts";
-import type { Channels, StoredContext } from "../channels.ts";
+import type {
+  Channels,
+  ContextListener,
+  PrivateChannelEventType,
+  StoredContext,
+} from "../channels.ts";
 import type { AppInstance, InstanceRegistry } from "../instances.ts";
 import type { Metadata } from "../metadata.ts";
 import type { RequestHandlers } from "./handler.ts";
@@ -18,7 +23,17 @@ type ChannelRequestType =
   | "getCurrentContextRequest"
   | "clearContextRequest"
   | "addEventListenerRequest"
-  | "eventListenerUnsubscribeRequest";
+  | "eventListenerUnsubscribeRequest"
+  | "createPrivateChannelRequest"
+  | "privateChannelAddEventListenerRequest"
+  | "privateChannelUnsubscribeEventListenerRequest"
+  | "privateChannelDisconnectRequest";
+
+const PRIVATE_CHANNEL_EVENTS: ReadonlySet<PrivateChannelEventType> = new Set([
+  "addContextListener",
+  "unsubscribe",
+  "disconnect",
+]);
 
 /** Handles channels, and the context and events that go through them. */
 export class ChannelHandlers {
@@ -94,41 +109,36 @@ export class ChannelHandlers {
           payload: { error: ChannelError.InvalidArguments },
         });
       }
-      if (channelId !== null && !this.#channels.get(channelId)) {
-        return instance.send({
-          type: "addContextListenerResponse",
-          meta,
-          payload: { error: ChannelError.NoChannelFound },
-        });
+      const error = channelId === null ? undefined : this.#accessError(instance, channelId);
+      if (error) {
+        return instance.send({ type: "addContextListenerResponse", meta, payload: { error } });
       }
       const listenerUUID = this.#metadata.uuid();
-      this.#channels.addContextListener(listenerUUID, {
-        instanceId: instance.instanceId,
-        channelId,
-        contextTypes: types,
-      });
-      return instance.send({
-        type: "addContextListenerResponse",
-        meta,
-        payload: { listenerUUID },
-      });
+      const listener = { instanceId: instance.instanceId, channelId, contextTypes: types };
+      this.#channels.addContextListener(listenerUUID, listener);
+      instance.send({ type: "addContextListenerResponse", meta, payload: { listenerUUID } });
+      this.#notifyListenerChange("addContextListener", listener);
     },
     contextListenerUnsubscribeRequest: (instance, request) => {
-      this.#channels.removeContextListener(instance.instanceId, request.payload.listenerUUID);
-      return instance.send({
+      const removed = this.#channels.removeContextListener(
+        instance.instanceId,
+        request.payload.listenerUUID,
+      );
+      instance.send({
         type: "contextListenerUnsubscribeResponse",
         meta: this.#metadata.response(instance, request),
         payload: {},
       });
+      if (removed) {
+        this.#notifyListenerChange("unsubscribe", removed);
+      }
     },
     broadcastRequest: (instance, request) => {
       const { channelId, context, metadata } = request.payload;
       const meta = this.#metadata.response(instance, request);
-      const error = !this.#channels.get(channelId)
-        ? ChannelError.NoChannelFound
-        : !isContext(context)
-          ? ChannelError.MalformedContext
-          : undefined;
+      const error =
+        this.#accessError(instance, channelId) ??
+        (isContext(context) ? undefined : ChannelError.MalformedContext);
       if (error) {
         return instance.send({ type: "broadcastResponse", meta, payload: { error } });
       }
@@ -144,12 +154,9 @@ export class ChannelHandlers {
     getCurrentContextRequest: (instance, request) => {
       const { channelId, contextType } = request.payload;
       const meta = this.#metadata.response(instance, request);
-      if (!this.#channels.get(channelId)) {
-        return instance.send({
-          type: "getCurrentContextResponse",
-          meta,
-          payload: { error: ChannelError.NoChannelFound },
-        });
+      const error = this.#accessError(instance, channelId);
+      if (error) {
+        return instance.send({ type: "getCurrentContextResponse", meta, payload: { error } });
       }
       const stored = this.#channels.currentContext(channelId, contextType ?? null);
       return instance.send({
@@ -162,12 +169,9 @@ export class ChannelHandlers {
       const { channelId } = request.payload;
       const contextType = request.payload.contextType ?? null;
       const meta = this.#metadata.response(instance, request);
-      if (!this.#channels.get(channelId)) {
-        return instance.send({
-          type: "clearContextResponse",
-          meta,
-          payload: { error: ChannelError.NoChannelFound },
-        });
+      const error = this.#accessError(instance, channelId);
+      if (error) {
+        return instance.send({ type: "clearContextResponse", meta, payload: { error } });
       }
       this.#channels.clear(channelId, contextType);
       instance.send({ type: "clearContextResponse", meta, payload: {} });
@@ -187,8 +191,8 @@ export class ChannelHandlers {
       const error =
         type !== null && type !== "USER_CHANNEL_CHANGED" && type !== "CONTEXT_CLEARED"
           ? ChannelError.InvalidArguments
-          : channelId !== null && !this.#channels.get(channelId)
-            ? ChannelError.NoChannelFound
+          : channelId !== null
+            ? this.#accessError(instance, channelId)
             : undefined;
       if (error) {
         return instance.send({ type: "addEventListenerResponse", meta, payload: { error } });
@@ -209,6 +213,73 @@ export class ChannelHandlers {
         payload: {},
       });
     },
+    createPrivateChannelRequest: (instance, request) => {
+      const channelId = this.#metadata.uuid();
+      return instance.send({
+        type: "createPrivateChannelResponse",
+        meta: this.#metadata.response(instance, request),
+        payload: {
+          privateChannel: this.#channels.createPrivateChannel(channelId, instance.instanceId),
+        },
+      });
+    },
+    privateChannelAddEventListenerRequest: (instance, request) => {
+      const { privateChannelId: channelId, listenerType: type } = request.payload;
+      const meta = this.#metadata.response(instance, request);
+      const error =
+        type !== null && !PRIVATE_CHANNEL_EVENTS.has(type)
+          ? ChannelError.InvalidArguments
+          : this.#privateAccessError(instance, channelId);
+      if (error) {
+        return instance.send({
+          type: "privateChannelAddEventListenerResponse",
+          meta,
+          payload: { error },
+        });
+      }
+      const listenerUUID = this.#metadata.uuid();
+      this.#channels.addPrivateEventListener(listenerUUID, {
+        instanceId: instance.instanceId,
+        channelId,
+        type,
+      });
+      instance.send({
+        type: "privateChannelAddEventListenerResponse",
+        meta,
+        payload: { listenerUUID },
+      });
+      if (type === null || type === "addContextListener") {
+        // The spec requires events for context listeners added before this handler, so that
+        // the app does not miss one. Events do not name the handler they are for, so any
+        // other handler the app has for them is called again too.
+        for (const listener of this.#channels.contextListenersOn(channelId)) {
+          if (listener.instanceId !== instance.instanceId) {
+            this.#sendListenerChange(instance, "addContextListener", channelId, listener);
+          }
+        }
+      }
+    },
+    privateChannelUnsubscribeEventListenerRequest: (instance, request) => {
+      this.#channels.removePrivateEventListener(instance.instanceId, request.payload.listenerUUID);
+      return instance.send({
+        type: "privateChannelUnsubscribeEventListenerResponse",
+        meta: this.#metadata.response(instance, request),
+        payload: {},
+      });
+    },
+    privateChannelDisconnectRequest: (instance, request) => {
+      const { channelId } = request.payload;
+      const error = this.#privateAccessError(instance, channelId);
+      if (!error) {
+        // The spec requires these events to be sent before the response.
+        this.#leavePrivateChannel(instance.instanceId, channelId);
+      }
+      return instance.send({
+        type: "privateChannelDisconnectResponse",
+        meta: this.#metadata.response(instance, request),
+        payload: error ? { error } : {},
+      });
+    },
   };
 
   /**
@@ -221,6 +292,82 @@ export class ChannelHandlers {
     }
     this.#deliverCurrentContext(instance);
     return true;
+  }
+
+  /** Takes an instance that is gone out of its Private Channels, and tells the others there. */
+  leavePrivateChannels(instanceId: string): void {
+    for (const channelId of this.#channels.privateChannelIds(instanceId)) {
+      this.#leavePrivateChannel(instanceId, channelId);
+    }
+  }
+
+  /** Why an instance may not use a channel, or `undefined` if it may. */
+  #accessError(instance: AppInstance, channelId: string): ChannelError | undefined {
+    if (!this.#channels.get(channelId)) {
+      return ChannelError.NoChannelFound;
+    }
+    return this.#channels.canAccess(channelId, instance.instanceId)
+      ? undefined
+      : ChannelError.AccessDenied;
+  }
+
+  /** As {@link #accessError}, for requests that only apply to Private Channels. */
+  #privateAccessError(instance: AppInstance, channelId: string): ChannelError | undefined {
+    return this.#channels.get(channelId)?.type === "private"
+      ? this.#accessError(instance, channelId)
+      : ChannelError.NoChannelFound;
+  }
+
+  /** Ends an instance's use of a Private Channel: first its listeners, then the instance. */
+  #leavePrivateChannel(instanceId: string, channelId: string): void {
+    for (const listener of this.#channels.leavePrivateChannel(channelId, instanceId)) {
+      this.#notifyListenerChange("unsubscribe", listener);
+    }
+    for (const recipient of this.#channels.privateEventRecipients(channelId, "disconnect")) {
+      this.#instances.get(recipient)!.send({
+        type: "privateChannelOnDisconnectEvent",
+        meta: this.#metadata.event(),
+        payload: { privateChannelId: channelId },
+      });
+    }
+  }
+
+  /**
+   * Tells the other participants of a Private Channel that a context listener was added or
+   * removed there. Does nothing for listeners elsewhere, which no one can listen for.
+   */
+  #notifyListenerChange(type: "addContextListener" | "unsubscribe", listener: ContextListener) {
+    const { channelId } = listener;
+    if (channelId === null) {
+      return;
+    }
+    for (const recipient of this.#channels.privateEventRecipients(channelId, type)) {
+      if (recipient !== listener.instanceId) {
+        this.#sendListenerChange(this.#instances.get(recipient)!, type, channelId, listener);
+      }
+    }
+  }
+
+  #sendListenerChange(
+    recipient: AppInstance,
+    type: "addContextListener" | "unsubscribe",
+    channelId: string,
+    { contextTypes }: ContextListener,
+  ): void {
+    recipient.send({
+      type:
+        type === "addContextListener"
+          ? "privateChannelOnAddContextListenerEvent"
+          : "privateChannelOnUnsubscribeEvent",
+      meta: this.#metadata.event(),
+      payload: {
+        privateChannelId: channelId,
+        // The schema takes one or the other. The reference client only reads contextType.
+        ...(contextTypes !== null && contextTypes.length > 1
+          ? { contextTypes: [...contextTypes] }
+          : { contextType: contextTypes?.[0] ?? null }),
+      },
+    });
   }
 
   /**

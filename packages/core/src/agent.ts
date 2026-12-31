@@ -108,10 +108,6 @@ export class DesktopAgent {
       heartbeatAcknowledgementRequest: () => {},
       openRequest: notImplemented,
       closeRequest: notImplemented,
-      createPrivateChannelRequest: notImplemented,
-      privateChannelAddEventListenerRequest: notImplemented,
-      privateChannelDisconnectRequest: notImplemented,
-      privateChannelUnsubscribeEventListenerRequest: notImplemented,
     };
   }
 
@@ -166,6 +162,7 @@ export class DesktopAgent {
   /** Forgets an instance, for example after WCP6Goodbye or when its window closes. */
   disconnect(instanceId: string): void {
     this.#instances.remove(instanceId);
+    this.#channelHandlers.leavePrivateChannels(instanceId);
     this.#channels.removeInstance(instanceId);
     this.#intents.removeInstance(instanceId);
     this.#intentHandlers.abandonResults(instanceId);
