@@ -175,7 +175,7 @@ export class IntentHandlers {
         });
       }
       this.#pendingResults.delete(intentEventUuid);
-      const result = this.#validResult(intentResult);
+      const result = this.#validResult(instance, intentResult);
       instance.send({
         type: "intentResultResponse",
         meta,
@@ -327,9 +327,9 @@ export class IntentHandlers {
 
   /**
    * The result an intent handler returned, or `undefined` if it is not valid: a context, a
-   * channel this agent has, or neither for a handler that returned nothing.
+   * channel the handler may use, or neither for a handler that returned nothing.
    */
-  #validResult(result: unknown): DACP.IntentResult | undefined {
+  #validResult(handler: AppInstance, result: unknown): DACP.IntentResult | undefined {
     if (typeof result !== "object" || result === null) {
       return undefined;
     }
@@ -347,17 +347,27 @@ export class IntentHandlers {
     ) {
       return undefined;
     }
+    if (!this.#channels.canAccess(reference.id, handler.instanceId)) {
+      return undefined;
+    }
     // Send the agent's own record, not what the handler says about the channel.
     const channel = this.#channels.get(reference.id);
     return channel && { channel };
   }
 
-  /** Sends an intent's result to the app that raised it, unless it has disconnected. */
+  /**
+   * Sends an intent's result to the app that raised it, unless it has disconnected. A
+   * Private Channel in the result becomes available to that app.
+   */
   #sendResult(
     { raiser, request }: PendingResult,
     payload: DACP.RaiseIntentResultResponsePayload,
   ): void {
     if (this.#instances.get(raiser.instanceId) === raiser) {
+      const channel = payload.intentResult?.channel;
+      if (channel) {
+        this.#channels.addParticipant(channel.id, raiser.instanceId);
+      }
       raiser.send({
         type: "raiseIntentResultResponse",
         meta: this.#metadata.response(raiser, request),

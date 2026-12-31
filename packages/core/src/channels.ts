@@ -4,6 +4,7 @@ export type Channel = DACP.Channel;
 export type Context = DACP.Context;
 export type ContextMetadata = DACP.ContextMetadata;
 export type FDC3EventType = DACP.FDC3EventType;
+export type PrivateChannelEventType = DACP.PrivateChannelEventType;
 
 /** A context as a channel retains it, with the metadata it was broadcast with. */
 export interface StoredContext {
@@ -35,9 +36,11 @@ interface ChannelState {
   contexts: Map<string, StoredContext>;
   /** The type of the most recent context, or undefined if there is none or it was cleared. */
   latest: string | undefined;
+  /** For a Private Channel, the instances that may use it. Other channels are open to all. */
+  participants?: Set<string>;
 }
 
-interface ContextListener {
+export interface ContextListener {
   instanceId: string;
   /** `null` for a DesktopAgent-level listener, which follows the instance's user channel. */
   channelId: string | null;
@@ -53,6 +56,13 @@ interface EventListener {
   type: FDC3EventType | null;
 }
 
+interface PrivateChannelEventListener {
+  instanceId: string;
+  channelId: string;
+  /** `null` listens for every Private Channel event type. */
+  type: PrivateChannelEventType | null;
+}
+
 /**
  * Channel state and listener registrations. It knows nothing about messages:
  * the Desktop Agent turns requests into calls here and sends the resulting events.
@@ -64,6 +74,7 @@ export class Channels {
   readonly #membership = new Map<string, string>();
   readonly #contextListeners = new Map<string, ContextListener>();
   readonly #eventListeners = new Map<string, EventListener>();
+  readonly #privateEventListeners = new Map<string, PrivateChannelEventListener>();
 
   constructor(userChannels: Iterable<Channel>) {
     const order: Array<string> = [];
@@ -101,6 +112,58 @@ export class Channels {
     const channel: Channel = { id: channelId, type: "app" };
     this.#channels.set(channelId, { channel, contexts: new Map(), latest: undefined });
     return channel;
+  }
+
+  /** Creates a Private Channel that, for now, only its creator may use. */
+  createPrivateChannel(channelId: string, creatorId: string): Channel {
+    const channel: Channel = { id: channelId, type: "private" };
+    this.#channels.set(channelId, {
+      channel,
+      contexts: new Map(),
+      latest: undefined,
+      participants: new Set([creatorId]),
+    });
+    return channel;
+  }
+
+  /** Lets an instance use a Private Channel. Does nothing for other channels. */
+  addParticipant(channelId: string, instanceId: string): void {
+    this.#channels.get(channelId)?.participants?.add(instanceId);
+  }
+
+  /** Whether the channel exists and the instance may use it. */
+  canAccess(channelId: string, instanceId: string): boolean {
+    const state = this.#channels.get(channelId);
+    return state !== undefined && (state.participants?.has(instanceId) ?? true);
+  }
+
+  /** The Private Channels an instance may use. */
+  privateChannelIds(instanceId: string): Array<string> {
+    return [...this.#channels.values()].flatMap(({ channel, participants }) =>
+      participants?.has(instanceId) ? [channel.id] : [],
+    );
+  }
+
+  /**
+   * Ends an instance's access to a Private Channel and removes its listeners there. Returns
+   * the context listeners it had. The channel is kept once everyone has left, without its
+   * contexts, so that its id cannot be reused for an App Channel.
+   */
+  leavePrivateChannel(channelId: string, instanceId: string): Array<ContextListener> {
+    const state = this.#channels.get(channelId);
+    if (!state?.participants?.delete(instanceId)) {
+      return [];
+    }
+    if (state.participants.size === 0) {
+      this.clear(channelId, null);
+    }
+    const isOwn = (listener: { instanceId: string; channelId: string | null }) =>
+      listener.instanceId === instanceId && listener.channelId === channelId;
+    const removed = [...this.#contextListeners.values()].filter(isOwn);
+    deleteWhere(this.#contextListeners, isOwn);
+    deleteWhere(this.#eventListeners, isOwn);
+    deleteWhere(this.#privateEventListeners, isOwn);
+    return removed;
   }
 
   currentChannelId(instanceId: string): string | null {
@@ -151,12 +214,21 @@ export class Channels {
     this.#contextListeners.set(listenerId, listener);
   }
 
-  /** Removes a listener the instance owns. Returns false if it has no such listener. */
-  removeContextListener(instanceId: string, listenerId: string): boolean {
-    if (this.#contextListeners.get(listenerId)?.instanceId !== instanceId) {
-      return false;
+  /** Removes and returns a listener the instance owns, or `undefined` if it has no such listener. */
+  removeContextListener(instanceId: string, listenerId: string): ContextListener | undefined {
+    const listener = this.#contextListeners.get(listenerId);
+    if (listener?.instanceId !== instanceId) {
+      return undefined;
     }
-    return this.#contextListeners.delete(listenerId);
+    this.#contextListeners.delete(listenerId);
+    return listener;
+  }
+
+  /** The context listeners added on a specific channel, oldest first. */
+  contextListenersOn(channelId: string): Array<ContextListener> {
+    return [...this.#contextListeners.values()].filter(
+      (listener) => listener.channelId === channelId,
+    );
   }
 
   addEventListener(listenerId: string, listener: EventListener): void {
@@ -168,6 +240,28 @@ export class Channels {
       return false;
     }
     return this.#eventListeners.delete(listenerId);
+  }
+
+  addPrivateEventListener(listenerId: string, listener: PrivateChannelEventListener): void {
+    this.#privateEventListeners.set(listenerId, listener);
+  }
+
+  removePrivateEventListener(instanceId: string, listenerId: string): boolean {
+    if (this.#privateEventListeners.get(listenerId)?.instanceId !== instanceId) {
+      return false;
+    }
+    return this.#privateEventListeners.delete(listenerId);
+  }
+
+  /** The instances with a listener for a type of Private Channel event on `channelId`. */
+  privateEventRecipients(channelId: string, type: PrivateChannelEventType): Set<string> {
+    const recipients = new Set<string>();
+    for (const listener of this.#privateEventListeners.values()) {
+      if (listener.channelId === channelId && (listener.type ?? type) === type) {
+        recipients.add(listener.instanceId);
+      }
+    }
+    return recipients;
   }
 
   /**
@@ -235,25 +329,29 @@ export class Channels {
     return false;
   }
 
-  /** Forgets an instance's membership and listeners, for example when it disconnects. */
+  /**
+   * Forgets an instance's membership and listeners, for example when it disconnects. It
+   * leaves its Private Channels separately, as their other participants are told about that.
+   */
   removeInstance(instanceId: string): void {
     this.#membership.delete(instanceId);
-    for (const [id, listener] of this.#contextListeners) {
-      if (listener.instanceId === instanceId) {
-        this.#contextListeners.delete(id);
-      }
-    }
-    for (const [id, listener] of this.#eventListeners) {
-      if (listener.instanceId === instanceId) {
-        this.#eventListeners.delete(id);
-      }
-    }
+    const isOwn = (listener: { instanceId: string }) => listener.instanceId === instanceId;
+    deleteWhere(this.#contextListeners, isOwn);
+    deleteWhere(this.#eventListeners, isOwn);
   }
 
   #listensOn(listener: ContextListener | EventListener, channelId: string): boolean {
     return listener.channelId === null
       ? this.#membership.get(listener.instanceId) === channelId
       : listener.channelId === channelId;
+  }
+}
+
+function deleteWhere<T>(map: Map<string, T>, matches: (value: T) => boolean): void {
+  for (const [key, value] of map) {
+    if (matches(value)) {
+      map.delete(key);
+    }
   }
 }
 
