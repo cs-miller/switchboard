@@ -3,10 +3,12 @@ import { isContext } from "../channels.ts";
 import type { Channels } from "../channels.ts";
 import type { AppDirectory } from "../directory/directory.ts";
 import type { AppInstance, InstanceRegistry } from "../instances.ts";
-import { runningHandlers } from "../intents.ts";
+import { intentOptions } from "../intents.ts";
 import type { AppIntent, IntentChoice, IntentResolver, Intents } from "../intents.ts";
+import type { Launches, LaunchFailure } from "../launches.ts";
 import type { DACP } from "../messages.ts";
 import type { Metadata } from "../metadata.ts";
+import { isOffered, Offers } from "../offers.ts";
 import type { RequestHandlers } from "./handler.ts";
 import { isAppIdentifier, isName, isTypeList } from "./validation.ts";
 
@@ -34,22 +36,31 @@ type RaiseOutcome =
   | { appIntents: Array<AppIntent> }
   | { error: ResolveError };
 
+const LAUNCH_ERRORS: Record<LaunchFailure, ResolveError> = {
+  failed: ResolveError.TargetAppUnavailable,
+  notConnected: ResolveError.IntentDeliveryFailed,
+  notReady: ResolveError.IntentDeliveryFailed,
+};
+
 /** Handles finding, listening for and raising intents, and returning their results. */
 export class IntentHandlers {
   readonly #directory: AppDirectory;
   readonly #instances: InstanceRegistry;
   readonly #channels: Channels;
   readonly #intents: Intents;
+  readonly #launches: Launches;
   readonly #metadata: Metadata;
   readonly #resolveIntent: IntentResolver | undefined;
   /** Delivered intents whose handler has not returned yet, by the intentEvent's eventUuid. */
   readonly #pendingResults = new Map<string, PendingResult>();
+  readonly #offers = new Offers();
 
   constructor(options: {
     directory: AppDirectory;
     instances: InstanceRegistry;
     channels: Channels;
     intents: Intents;
+    launches: Launches;
     metadata: Metadata;
     resolveIntent: IntentResolver | undefined;
   }) {
@@ -57,6 +68,7 @@ export class IntentHandlers {
     this.#instances = options.instances;
     this.#channels = options.channels;
     this.#intents = options.intents;
+    this.#launches = options.launches;
     this.#metadata = options.metadata;
     this.#resolveIntent = options.resolveIntent;
   }
@@ -115,11 +127,13 @@ export class IntentHandlers {
         intent,
         contextTypes: contextTypes ?? null,
       });
-      return instance.send({
+      instance.send({
         type: "addIntentListenerResponse",
         meta,
         payload: added ? { listenerUUID } : { error: ResolveError.IntentListenerConflict },
       });
+      // The app may have been launched for an intent, which waits for its listener.
+      this.#launches.recheck(instance);
     },
     intentListenerUnsubscribeRequest: (instance, request) => {
       this.#intents.removeListener(instance.instanceId, request.payload.listenerUUID);
@@ -140,7 +154,8 @@ export class IntentHandlers {
         const appIntent = this.#intents.find(intent, { contextType: context.type });
         return appIntent ? [appIntent] : [];
       });
-      if (!outcome) {
+      // Resolving takes time, in which the app that raised the intent may have gone.
+      if (!outcome || !this.#isConnected(instance)) {
         return;
       }
       return instance.send({
@@ -154,7 +169,8 @@ export class IntentHandlers {
       const outcome = await this.#raise(instance, request, context, () =>
         this.#intents.findAll({ contextType: context.type }),
       );
-      if (!outcome) {
+      // Resolving takes time, in which the app that raised the intent may have gone.
+      if (!outcome || !this.#isConnected(instance)) {
         return;
       }
       return instance.send({
@@ -196,8 +212,12 @@ export class IntentHandlers {
     },
   };
 
-  /** Tells the apps waiting for a result from an instance that it will not come. */
-  abandonResults(instanceId: string): void {
+  /**
+   * Forgets the options offered to an instance that is gone, and tells the apps waiting for a
+   * result from it that it will not come.
+   */
+  removeInstance(instanceId: string): void {
+    this.#offers.removeInstance(instanceId);
     for (const [eventUuid, pending] of this.#pendingResults) {
       if (pending.handler.instanceId === instanceId) {
         this.#pendingResults.delete(eventUuid);
@@ -207,9 +227,9 @@ export class IntentHandlers {
   }
 
   /**
-   * Resolves a raised intent to one running instance and delivers it there. Returns the
-   * resolution, the reason it failed, or the options when the app's client must pick one.
-   * Returns `undefined` if the app that raised it disconnected in the meantime.
+   * Resolves a raised intent to one instance, launching it if needed, and delivers the intent
+   * there. Returns the resolution, the reason it failed, or the options when the app's client
+   * must pick one. Returns `undefined` if the app that raised it disconnected before then.
    *
    * @param find Finds the handlers for the intent, once the context is known to be valid.
    */
@@ -242,13 +262,23 @@ export class IntentHandlers {
     const options =
       typeof found === "string"
         ? found
-        : runningHandlers(found, { appId, instanceId, newInstance });
+        : intentOptions(found, { appId, instanceId, newInstance }, this.#launches.available);
     if (typeof options === "string") {
       return { error: options };
     }
     // The timestamp is when the intent was raised, so take it before asking the user.
     const contextMetadata = this.#metadata.context(instance, metadata);
-    const choice = await this.#choose(instance, context, options);
+    // After the user picks an option in the client's resolver, the client raises the intent
+    // again for that option.
+    const named =
+      request.type === "raiseIntentRequest" && appId !== undefined
+        ? { intent: request.payload.intent, appId, instanceId }
+        : undefined;
+    const isPicked =
+      named !== undefined &&
+      isOffered(options, named) &&
+      this.#offers.take(instance.instanceId, context, named);
+    const choice = isPicked ? named : await this.#choose(instance, context, options);
     // Asking the user takes time, in which either instance may have gone.
     if (this.#instances.get(instance.instanceId) !== instance) {
       return undefined;
@@ -257,16 +287,16 @@ export class IntentHandlers {
       return { error: choice };
     }
     if (choice === undefined) {
+      this.#offers.add(instance.instanceId, context, options);
       return { appIntents: options };
     }
 
-    const target = this.#instances.get(choice.instanceId);
-    const listening = this.#intents
-      .find(choice.intent, { contextType: context.type })
-      ?.apps.some((handler) => handler.instanceId === choice.instanceId);
-    if (!target || !listening) {
-      return { error: ResolveError.TargetInstanceUnavailable };
+    const target = await this.#target(choice, context);
+    if (typeof target === "string") {
+      return { error: target };
     }
+    // Deliver to a launched app even if the app that raised the intent has gone by now, as
+    // the user would otherwise be left with an app that opened for nothing.
     const meta = this.#metadata.event();
     this.#pendingResults.set(meta.eventUuid, {
       raiser: instance,
@@ -292,6 +322,31 @@ export class IntentHandlers {
     };
   }
 
+  /** The instance to deliver a raised intent to, launched if the choice is a new one. */
+  async #target(choice: IntentChoice, context: DACP.Context): Promise<AppInstance | ResolveError> {
+    const canDeliver = ({ instanceId }: AppInstance) =>
+      this.#intents.canDeliver(instanceId, choice.intent, context.type);
+    if (choice.instanceId !== undefined) {
+      const target = this.#instances.get(choice.instanceId);
+      return target && canDeliver(target) ? target : ResolveError.TargetInstanceUnavailable;
+    }
+    const app = this.#directory.get(choice.appId);
+    if (!app) {
+      return ResolveError.TargetAppUnavailable;
+    }
+    const launched = await this.#launches.launch(app, canDeliver);
+    if ("failure" in launched) {
+      return LAUNCH_ERRORS[launched.failure];
+    }
+    return this.#isConnected(launched.instance)
+      ? launched.instance
+      : ResolveError.IntentDeliveryFailed;
+  }
+
+  #isConnected(instance: AppInstance): boolean {
+    return this.#instances.get(instance.instanceId) === instance;
+  }
+
   /**
    * Picks one of the options: the only one there is, or else the host's choice. Returns
    * `undefined` when there is a choice to make but the host does not make it.
@@ -302,7 +357,11 @@ export class IntentHandlers {
     appIntents: Array<AppIntent>,
   ): Promise<IntentChoice | ResolveError | undefined> {
     const choices = appIntents.flatMap(({ intent, apps }) =>
-      apps.map((app) => ({ intent: intent.name, instanceId: app.instanceId! })),
+      apps.map((app) => ({
+        intent: intent.name,
+        appId: app.appId,
+        instanceId: app.instanceId,
+      })),
     );
     if (choices.length === 1) {
       return choices[0];
@@ -312,14 +371,11 @@ export class IntentHandlers {
     }
     const source = { appId: instance.appId, instanceId: instance.instanceId };
     try {
-      const picked = await this.#resolveIntent({ source, context, appIntents });
-      if (picked === null) {
+      const choice = await this.#resolveIntent({ source, context, appIntents });
+      if (choice === null) {
         return ResolveError.UserCancelled;
       }
-      const offered = choices.find(
-        ({ intent, instanceId }) => intent === picked.intent && instanceId === picked.instanceId,
-      );
-      return offered ?? ResolveError.ResolverUnavailable;
+      return isOffered(appIntents, choice) ? choice : ResolveError.ResolverUnavailable;
     } catch {
       return ResolveError.ResolverUnavailable;
     }
