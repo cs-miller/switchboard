@@ -80,11 +80,17 @@ export function connectApp(
   agent: DesktopAgent,
   url: string,
   previous?: { instanceId: string; instanceUuid: string },
+  launchId?: string,
 ) {
   const inbox: Array<AgentMessage> = [];
-  const result = agent.connect(identityRequest(url, previous), new URL(url).origin, (message) => {
-    inbox.push(message);
-  });
+  const result = agent.connect(
+    identityRequest(url, previous),
+    new URL(url).origin,
+    (message) => {
+      inbox.push(message);
+    },
+    launchId,
+  );
   if (result.type !== "WCP5ValidateAppIdentityResponse") {
     throw new Error(`Connection failed: ${result.payload.message}`);
   }

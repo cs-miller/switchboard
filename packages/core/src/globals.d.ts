@@ -13,3 +13,11 @@ declare class URL {
   readonly origin: string;
   readonly pathname: string;
 }
+
+/** Opaque, because browsers return a number and Node an object. */
+declare const timerBrand: unique symbol;
+interface Timer {
+  readonly [timerBrand]: true;
+}
+declare function setTimeout(callback: () => void, ms: number): Timer;
+declare function clearTimeout(timer: Timer): void;

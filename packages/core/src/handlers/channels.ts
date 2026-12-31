@@ -7,6 +7,7 @@ import type {
   StoredContext,
 } from "../channels.ts";
 import type { AppInstance, InstanceRegistry } from "../instances.ts";
+import type { Launches } from "../launches.ts";
 import type { Metadata } from "../metadata.ts";
 import type { RequestHandlers } from "./handler.ts";
 import { isTypeList } from "./validation.ts";
@@ -39,11 +40,18 @@ const PRIVATE_CHANNEL_EVENTS: ReadonlySet<PrivateChannelEventType> = new Set([
 export class ChannelHandlers {
   readonly #channels: Channels;
   readonly #instances: InstanceRegistry;
+  readonly #launches: Launches;
   readonly #metadata: Metadata;
 
-  constructor(options: { channels: Channels; instances: InstanceRegistry; metadata: Metadata }) {
+  constructor(options: {
+    channels: Channels;
+    instances: InstanceRegistry;
+    launches: Launches;
+    metadata: Metadata;
+  }) {
     this.#channels = options.channels;
     this.#instances = options.instances;
+    this.#launches = options.launches;
     this.#metadata = options.metadata;
   }
 
@@ -118,6 +126,8 @@ export class ChannelHandlers {
       this.#channels.addContextListener(listenerUUID, listener);
       instance.send({ type: "addContextListenerResponse", meta, payload: { listenerUUID } });
       this.#notifyListenerChange("addContextListener", listener);
+      // The app may have been opened with a context, which waits for its listener.
+      this.#launches.recheck(instance);
     },
     contextListenerUnsubscribeRequest: (instance, request) => {
       const removed = this.#channels.removeContextListener(

@@ -301,6 +301,11 @@ export class Channels {
     return types;
   }
 
+  /** Whether an instance has a DesktopAgent-level context listener that takes a type. */
+  hasAgentLevelListener(instanceId: string, contextType: string): boolean {
+    return this.agentLevelContextTypes(instanceId)?.has(contextType) ?? true;
+  }
+
   /**
    * The instances with a listener for `type` events about `channelId`: listeners on
    * that channel, and DesktopAgent-level listeners of instances joined to it.

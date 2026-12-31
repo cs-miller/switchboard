@@ -192,13 +192,22 @@ interface TransportLink {
 }
 
 /** Connects an app by its directory URL and returns the reference client's API for it. */
-export async function connectClient(agent: DesktopAgent, url: string): Promise<TestClient> {
+export async function connectClient(
+  agent: DesktopAgent,
+  url: string,
+  launchId?: string,
+): Promise<TestClient> {
   // The agent sends nothing until the client makes a request, so no message is lost
   // before the transport exists.
   const link: TransportLink = {};
-  const result = agent.connect(identityRequest(url), new URL(url).origin, (message) => {
-    link.messaging?.deliver(message);
-  });
+  const result = agent.connect(
+    identityRequest(url),
+    new URL(url).origin,
+    (message) => {
+      link.messaging?.deliver(message);
+    },
+    launchId,
+  );
   if (result.type !== "WCP5ValidateAppIdentityResponse") {
     throw new Error(`Connection failed: ${result.payload.message}`);
   }
