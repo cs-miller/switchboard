@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
+import { NEW_INSTANCE_ID } from "../src/index.ts";
 import type { DACP, DesktopAgentOptions, IntentChoice, IntentChoiceRequest } from "../src/index.ts";
 import { connectApp, createAgent } from "./fixtures.ts";
 
@@ -200,66 +201,33 @@ describe("newInstance", () => {
   });
 });
 
-describe("raising again for the option picked in the client's resolver", () => {
-  test.each([
-    { name: "any app", payload: {} },
-    { name: "one app", payload: TARGET },
-  ])("launches a new instance, after an intent for $name", async ({ payload }) => {
+describe("an app named with NEW_INSTANCE_ID, as a resolver injected into an app does", () => {
+  test("launches a new instance", async () => {
     const { blotter, chart, connectLaunched } = await setUpRunning();
-    await raise(blotter, payload);
 
-    const response = raise(blotter, TARGET);
+    const response = raise(blotter, { app: { appId: "chart", instanceId: NEW_INSTANCE_ID } });
     const launched = await connectLaunched();
     await listen(launched);
 
     expect(await response).toEqual(resolvedBy(launched));
     expect(chart.received("intentEvent")).toEqual([]);
-    // The offer is used up, so the same request asks again.
-    expect(optionsIn(await raise(blotter, TARGET))).toHaveLength(3);
   });
 
-  test("uses up the offer when a running instance was picked", async () => {
-    const { blotter, chart } = await setUpRunning();
-    const { appId, instanceId } = chart;
-    await raise(blotter);
+  test("fails for an unknown app", async () => {
+    const { blotter } = setUp();
 
-    expect(await raise(blotter, { app: { appId, instanceId } })).toEqual(resolvedBy(chart));
-    expect(optionsIn(await raise(blotter, TARGET))).toHaveLength(2);
-  });
-
-  test("asks again for another context, or another app that raises the intent", async () => {
-    const { agent, blotter } = await setUpRunning();
-    const other = connectApp(agent, BLOTTER);
-    await raise(blotter);
-
-    const context = { type: "fdc3.instrument", id: { ticker: "MSFT" } };
-    expect(optionsIn(await raise(blotter, { ...TARGET, context }))).toHaveLength(2);
-    expect(optionsIn(await raise(other, TARGET))).toHaveLength(2);
-  });
-
-  test("works after raiseIntentForContext, which itself always asks", async () => {
-    const { blotter, connectLaunched } = await setUpRunning();
-    const request = {
-      type: "raiseIntentForContextRequest",
-      payload: { context: INSTRUMENT, ...TARGET },
-    } as const;
-    await blotter.call(request);
-    const { payload } = await blotter.call(request);
-    expect(payload.appIntents?.map(({ intent }) => intent.name)).toEqual([
-      "ViewChart",
-      "StreamPrice",
-    ]);
-
-    const response = raise(blotter, TARGET);
-    const launched = await connectLaunched();
-    await listen(launched);
-    expect(await response).toEqual(resolvedBy(launched));
+    expect(await raise(blotter, { app: { appId: "nope", instanceId: NEW_INSTANCE_ID } })).toEqual({
+      error: "TargetAppUnavailable",
+    });
   });
 });
 
-test("a host's resolveIntent can pick a new instance", async () => {
+test.each([
+  { name: "no instanceId", instanceId: undefined },
+  { name: "NEW_INSTANCE_ID", instanceId: NEW_INSTANCE_ID },
+])("a host's resolveIntent picks a new instance with $name", async ({ instanceId }) => {
   const requests: Array<IntentChoiceRequest> = [];
-  const choice: IntentChoice = { intent: "ViewChart", appId: "chart" };
+  const choice: IntentChoice = { intent: "ViewChart", appId: "chart", instanceId };
   const { blotter, connectLaunched } = await setUpRunning({
     resolveIntent: async (request) => {
       requests.push(request);

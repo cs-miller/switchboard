@@ -3,12 +3,11 @@ import { isContext } from "../channels.ts";
 import type { Channels } from "../channels.ts";
 import type { AppDirectory } from "../directory/directory.ts";
 import type { AppInstance, InstanceRegistry } from "../instances.ts";
-import { intentOptions } from "../intents.ts";
+import { intentOptions, NEW_INSTANCE_ID } from "../intents.ts";
 import type { AppIntent, IntentChoice, IntentResolver, Intents } from "../intents.ts";
 import type { Launches, LaunchFailure } from "../launches.ts";
 import type { DACP } from "../messages.ts";
 import type { Metadata } from "../metadata.ts";
-import { isOffered, Offers } from "../offers.ts";
 import type { RequestHandlers } from "./handler.ts";
 import { isAppIdentifier, isName, isTypeList } from "./validation.ts";
 
@@ -53,7 +52,6 @@ export class IntentHandlers {
   readonly #resolveIntent: IntentResolver | undefined;
   /** Delivered intents whose handler has not returned yet, by the intentEvent's eventUuid. */
   readonly #pendingResults = new Map<string, PendingResult>();
-  readonly #offers = new Offers();
 
   constructor(options: {
     directory: AppDirectory;
@@ -212,12 +210,8 @@ export class IntentHandlers {
     },
   };
 
-  /**
-   * Forgets the options offered to an instance that is gone, and tells the apps waiting for a
-   * result from it that it will not come.
-   */
-  removeInstance(instanceId: string): void {
-    this.#offers.removeInstance(instanceId);
+  /** Tells the apps waiting for a result from an instance that it will not come. */
+  abandonResults(instanceId: string): void {
     for (const [eventUuid, pending] of this.#pendingResults) {
       if (pending.handler.instanceId === instanceId) {
         this.#pendingResults.delete(eventUuid);
@@ -239,13 +233,14 @@ export class IntentHandlers {
     context: DACP.Context,
     find: () => Array<AppIntent> | ResolveError,
   ): Promise<RaiseOutcome | undefined> {
-    const { app, newInstance, metadata } = request.payload;
+    const { app, metadata } = request.payload;
     if (!isContext(context)) {
       return { error: ResolveError.MalformedContext };
     }
     if (
       (app !== undefined && !isAppIdentifier(app)) ||
-      (newInstance !== undefined && typeof newInstance !== "boolean")
+      (request.payload.newInstance !== undefined &&
+        typeof request.payload.newInstance !== "boolean")
     ) {
       return { error: ResolveError.InvalidArguments };
     }
@@ -253,7 +248,11 @@ export class IntentHandlers {
     if (app && appId === undefined) {
       return { error: ResolveError.TargetAppUnavailable };
     }
-    const instanceId = app?.instanceId;
+    // The client's resolver can only name an app or instance, so it asks for a new instance
+    // with a reserved id.
+    const isNewPicked = app?.instanceId === NEW_INSTANCE_ID;
+    const instanceId = isNewPicked ? undefined : app?.instanceId;
+    const newInstance = isNewPicked || request.payload.newInstance;
     if (instanceId !== undefined && this.#instances.get(instanceId)?.appId !== appId) {
       return { error: ResolveError.TargetInstanceUnavailable };
     }
@@ -268,17 +267,7 @@ export class IntentHandlers {
     }
     // The timestamp is when the intent was raised, so take it before asking the user.
     const contextMetadata = this.#metadata.context(instance, metadata);
-    // After the user picks an option in the client's resolver, the client raises the intent
-    // again for that option.
-    const named =
-      request.type === "raiseIntentRequest" && appId !== undefined
-        ? { intent: request.payload.intent, appId, instanceId }
-        : undefined;
-    const isPicked =
-      named !== undefined &&
-      isOffered(options, named) &&
-      this.#offers.take(instance.instanceId, context, named);
-    const choice = isPicked ? named : await this.#choose(instance, context, options);
+    const choice = await this.#choose(instance, context, options);
     // Asking the user takes time, in which either instance may have gone.
     if (this.#instances.get(instance.instanceId) !== instance) {
       return undefined;
@@ -287,7 +276,6 @@ export class IntentHandlers {
       return { error: choice };
     }
     if (choice === undefined) {
-      this.#offers.add(instance.instanceId, context, options);
       return { appIntents: options };
     }
 
@@ -375,7 +363,14 @@ export class IntentHandlers {
       if (choice === null) {
         return ResolveError.UserCancelled;
       }
-      return isOffered(appIntents, choice) ? choice : ResolveError.ResolverUnavailable;
+      const instanceId = choice.instanceId === NEW_INSTANCE_ID ? undefined : choice.instanceId;
+      const offered = choices.find(
+        (option) =>
+          option.intent === choice.intent &&
+          option.appId === choice.appId &&
+          option.instanceId === instanceId,
+      );
+      return offered ?? ResolveError.ResolverUnavailable;
     } catch {
       return ResolveError.ResolverUnavailable;
     }

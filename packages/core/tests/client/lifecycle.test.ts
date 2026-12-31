@@ -1,6 +1,7 @@
 import { CloseError, OpenError } from "@finos/fdc3-standard";
 import type { Context, ContextMetadata } from "@finos/fdc3-standard";
 import { describe, expect, test } from "vite-plus/test";
+import { NEW_INSTANCE_ID } from "../../src/index.ts";
 import type { DesktopAgentOptions } from "../../src/index.ts";
 import { createAgent } from "../fixtures.ts";
 import { connectClient, settle } from "./harness.ts";
@@ -77,10 +78,9 @@ describe("launching and closing through the reference client", () => {
       });
     });
     await blotter.fdc3.raiseIntent("ViewChart", INSTRUMENT, { appId: "chart" }, true);
-    // Only the first request asks: the client's second one, for the option picked, does not.
-    blotter.intentResolver.choose = ([{ intent, apps }]) => ({
+    blotter.intentResolver.choose = ([{ intent }]) => ({
       intent: intent.name,
-      appId: apps.find(({ instanceId }) => instanceId === undefined)!,
+      appId: { appId: "chart", instanceId: NEW_INSTANCE_ID },
     });
 
     const { source } = await blotter.fdc3.raiseIntent("ViewChart", INSTRUMENT, { appId: "chart" });

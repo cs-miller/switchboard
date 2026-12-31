@@ -7,6 +7,14 @@ import type { DACP } from "./messages.ts";
 
 export type AppIntent = DACP.AppIntent;
 
+/**
+ * The `instanceId` a resolver returns when the user picks a new instance of an app. A resolver
+ * injected into an app answers the app's client, which raises the intent again for the app
+ * and instance returned. Without this id, that request would look like one that leaves the
+ * choice open, and the agent would ask the user again.
+ */
+export const NEW_INSTANCE_ID = "switchboard.new-instance";
+
 interface IntentListener {
   instanceId: string;
   intent: string;
@@ -38,7 +46,7 @@ export interface IntentChoiceRequest {
 export interface IntentChoice {
   intent: string;
   appId: string;
-  /** Left out to launch a new instance of the app. */
+  /** Left out, or {@link NEW_INSTANCE_ID}, to launch a new instance of the app. */
   instanceId?: string | undefined;
 }
 

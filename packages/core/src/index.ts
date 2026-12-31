@@ -17,6 +17,7 @@ export type * from "./directory/types.ts";
 export type { AppCloser } from "./handlers/lifecycle.ts";
 export { matchOriginAndPath, type IdentityMatcher } from "./identity.ts";
 export type { AppInstance } from "./instances.ts";
+export { NEW_INSTANCE_ID } from "./intents.ts";
 export type { AppIntent, IntentChoice, IntentChoiceRequest, IntentResolver } from "./intents.ts";
 export type { AppLauncher } from "./launches.ts";
 export type { AgentMessage, DACP } from "./messages.ts";

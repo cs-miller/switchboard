@@ -210,7 +210,7 @@ export class DesktopAgent {
     this.#channelHandlers.leavePrivateChannels(instanceId);
     this.#channels.removeInstance(instanceId);
     this.#intents.removeInstance(instanceId);
-    this.#intentHandlers.removeInstance(instanceId);
+    this.#intentHandlers.abandonResults(instanceId);
     this.#launches.removeInstance(instanceId);
   }
 
