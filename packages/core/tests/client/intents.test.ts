@@ -1,8 +1,15 @@
 import { ResolveError } from "@finos/fdc3-standard";
-import type { Context, ContextMetadata } from "@finos/fdc3-standard";
+import type {
+  AppProvidableContextMetadata,
+  Channel,
+  Context,
+  ContextMetadata,
+  IntentHandler,
+  IntentResolution,
+} from "@finos/fdc3-standard";
 import { describe, expect, test } from "vite-plus/test";
 import { createAgent } from "../fixtures.ts";
-import { connectClient } from "./harness.ts";
+import { connectClient, settle } from "./harness.ts";
 import type { TestClient } from "./harness.ts";
 
 const CHART = "https://chart.example.com/app/";
@@ -16,10 +23,29 @@ async function collect(client: TestClient, intent: string) {
   const received: Array<{ context: Context; metadata: ContextMetadata | undefined }> = [];
   await client.fdc3.addIntentListener(intent, async (context, metadata) => {
     received.push({ context, metadata });
-    // Results are not implemented yet, so never finish and never send one.
-    return new Promise(() => {});
   });
   return received;
+}
+
+/** Raises an intent that a chart handles with `handle`, and returns the resolution. */
+async function raiseAt(handle: IntentHandler, metadata?: AppProvidableContextMetadata) {
+  const agent = createAgent();
+  const chart = await connectClient(agent, CHART);
+  const blotter = await connectClient(agent, BLOTTER);
+  await chart.fdc3.addIntentListener("ViewChart", handle);
+  const resolution = await blotter.fdc3.raiseIntent(
+    "ViewChart",
+    INSTRUMENT,
+    null,
+    undefined,
+    metadata,
+  );
+  return { chart, resolution };
+}
+
+/** Tells a channel from a context as the spec suggests, by a method only channels have. */
+function isChannel(result: Awaited<ReturnType<IntentResolution["getResult"]>>): result is Channel {
+  return typeof result === "object" && "broadcast" in result;
 }
 
 describe("intents through the reference client", () => {
@@ -166,6 +192,63 @@ describe("intents through the reference client", () => {
       await expect(fdc3.raiseIntent("ViewChart", INSTRUMENT, { appId: "nope" })).rejects.toThrow(
         ResolveError.TargetAppUnavailable,
       );
+    });
+  });
+
+  describe("results", () => {
+    test("getResult returns the handler's context, and getResultMetadata its metadata", async () => {
+      const order = { type: "fdc3.order", id: { orderId: "1" } };
+      const { chart, resolution } = await raiseAt(
+        async () => ({
+          context: order,
+          metadata: {
+            source: { appId: "forged" },
+            timestamp: new Date(1),
+            traceId: "theirs",
+            custom: { a: 1 },
+          },
+        }),
+        { traceId: "trace-1" },
+      );
+
+      await expect(resolution.getResult()).resolves.toEqual(order);
+      await expect(resolution.getResultMetadata()).resolves.toMatchObject({
+        source: { appId: "chart", instanceId: chart.instanceId },
+        traceId: "trace-1",
+        custom: { a: 1 },
+      });
+    });
+
+    test("getResult returns nothing for a handler that returns nothing", async () => {
+      const { resolution } = await raiseAt(async () => {});
+
+      await expect(resolution.getResult()).resolves.toBeUndefined();
+      await expect(resolution.getResultMetadata()).resolves.toMatchObject({
+        traceId: expect.any(String),
+      });
+    });
+
+    test("a returned channel carries context back to the app that raised the intent", async () => {
+      const agent = createAgent();
+      const chart = await connectClient(agent, CHART);
+      const blotter = await connectClient(agent, BLOTTER);
+      const prices = await chart.fdc3.getOrCreateChannel("prices");
+      await chart.fdc3.addIntentListener("StreamPrice", async () => prices);
+
+      const resolution = await blotter.fdc3.raiseIntent("StreamPrice", INSTRUMENT);
+      const channel = await resolution.getResult();
+      if (!isChannel(channel)) {
+        throw new Error("Expected a channel");
+      }
+      const received: Array<Context> = [];
+      await channel.addContextListener(null, (context) => {
+        received.push(context);
+      });
+      await prices.broadcast({ type: "fdc3.valuation" });
+      await settle();
+
+      expect(channel).toMatchObject({ id: "prices", type: "app" });
+      expect(received).toEqual([{ type: "fdc3.valuation" }]);
     });
   });
 });

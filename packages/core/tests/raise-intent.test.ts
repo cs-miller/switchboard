@@ -1,11 +1,12 @@
 import { describe, expect, test } from "vite-plus/test";
-import type { DACP, IntentChoice, IntentChoiceRequest } from "../src/index.ts";
+import type { ContextMetadata, DACP, IntentChoice, IntentChoiceRequest } from "../src/index.ts";
 import { connectApp, createAgent } from "./fixtures.ts";
 
 const CHART = "https://chart.example.com/app/";
 const BLOTTER = "https://blotter.example.com/";
 const INSTRUMENT = { type: "fdc3.instrument", id: { ticker: "AAPL" } };
 const CONTACT = { type: "fdc3.contact" };
+const ORDER = { type: "fdc3.order" };
 
 type App = ReturnType<typeof connectApp>;
 
@@ -50,9 +51,13 @@ async function setUp(options?: Parameters<typeof createAgent>[0]) {
 }
 
 /** Two charts listening, and a host resolver the test answers by hand. */
-async function setUpChoice(choose: (request: IntentChoiceRequest) => Promise<IntentChoice | null>) {
+async function setUpChoice(
+  choose: (request: IntentChoiceRequest) => Promise<IntentChoice | null>,
+  options?: Parameters<typeof createAgent>[0],
+) {
   const requests: Array<IntentChoiceRequest> = [];
   const first = await setUp({
+    ...options,
     resolveIntent: async (request) => {
       requests.push(request);
       return choose(request);
@@ -61,6 +66,31 @@ async function setUpChoice(choose: (request: IntentChoiceRequest) => Promise<Int
   const other = connectApp(first.agent, CHART);
   await listen(other, "ViewChart");
   return { ...first, other, requests };
+}
+
+/** An intent raised by the blotter and delivered to the chart, whose handler has not returned. */
+async function setUpResult() {
+  const { agent, blotter, chart } = await setUp();
+  await raise(blotter, { metadata: { traceId: "trace-1" } });
+  const { meta, payload } = chart.received("intentEvent")[0];
+  const event = {
+    intentEventUuid: meta.eventUuid,
+    raiseIntentRequestUuid: payload.raiseIntentRequestUuid,
+  };
+  return {
+    agent,
+    blotter,
+    chart,
+    event,
+    /** Returns a result from the chart, and gives the response to it. */
+    answer: async (intentResult: unknown, metadata?: Partial<ContextMetadata>) =>
+      chart.callUnchecked("intentResultRequest", {
+        ...event,
+        intentResult,
+        ...(metadata && { metadata }),
+      }),
+    results: () => blotter.received("raiseIntentResultResponse"),
+  };
 }
 
 /** A choice the test makes later, as a user takes time to pick. */
@@ -303,6 +333,21 @@ describe("a host's resolveIntent", () => {
     expect([...chart.received("intentEvent"), ...other.received("intentEvent")]).toEqual([]);
   });
 
+  test("delivers with the time the intent was raised, not when the choice was made", async () => {
+    let time = 1;
+    const { choice, choose } = pendingChoice();
+    const { blotter, other } = await setUpChoice(async () => choice, { now: () => new Date(time) });
+
+    const raised = raise(blotter);
+    time = 2;
+    choose({ intent: "ViewChart", instanceId: other.instanceId });
+    await raised;
+
+    const [event] = other.received("intentEvent");
+    expect(event.payload.metadata.timestamp).toEqual(new Date(1));
+    expect(event.meta.timestamp).toEqual(new Date(2));
+  });
+
   test("fails when the chosen instance disconnects during the choice", async () => {
     const { choice, choose } = pendingChoice();
     const { agent, blotter, other } = await setUpChoice(async () => choice);
@@ -324,5 +369,109 @@ describe("a host's resolveIntent", () => {
 
     await expect(raised).rejects.toThrow("No response");
     expect(other.received("intentEvent")).toEqual([]);
+  });
+});
+
+describe("intent results", () => {
+  test("passes a context to the app that raised the intent, with its metadata", async () => {
+    const { chart, event, answer, results } = await setUpResult();
+    const signature = { protected: "p", signature: "s" };
+
+    expect(
+      await answer(
+        { context: ORDER },
+        { traceId: "theirs", signature, source: { appId: "forged" } },
+      ),
+    ).toEqual({});
+
+    expect(results()).toEqual([
+      {
+        type: "raiseIntentResultResponse",
+        meta: expect.objectContaining({ requestUuid: event.raiseIntentRequestUuid }),
+        payload: {
+          intentResult: { context: ORDER },
+          resultMetadata: {
+            source: { appId: "chart", instanceId: chart.instanceId },
+            timestamp: new Date(0),
+            // The one the intent was raised with, not the handler's.
+            traceId: "trace-1",
+            signature,
+          },
+        },
+      },
+    ]);
+  });
+
+  test("passes on that a handler returned nothing, with only the agent's metadata", async () => {
+    const { answer, results } = await setUpResult();
+
+    await answer({}, { custom: { a: 1 } });
+
+    expect(results()[0].payload).toEqual({
+      intentResult: {},
+      resultMetadata: {
+        source: expect.anything(),
+        timestamp: new Date(0),
+        traceId: "trace-1",
+      },
+    });
+  });
+
+  test("passes the agent's own record of a channel", async () => {
+    const { chart, answer, results } = await setUpResult();
+    await chart.call({ type: "getOrCreateChannelRequest", payload: { channelId: "prices" } });
+
+    await answer({ channel: { id: "prices", type: "user", displayMetadata: { name: "Fake" } } });
+
+    expect(results()[0].payload.intentResult).toEqual({ channel: { id: "prices", type: "app" } });
+  });
+
+  test.each([
+    { result: undefined },
+    { result: "text" },
+    { result: { context: 5 } },
+    { result: { context: null } },
+    { result: { channel: { id: "unknown", type: "app" } } },
+    { result: { channel: { type: "app" } } },
+    { result: { channel: { id: "fdc3.channel.1", type: "user" }, context: ORDER } },
+  ])("reports NoResultReturned for the invalid result %j", async ({ result }) => {
+    const { answer, results } = await setUpResult();
+
+    expect(await answer(result)).toEqual({ error: "InvalidArguments" });
+    expect(results().map(({ payload }) => payload)).toEqual([{ error: "NoResultReturned" }]);
+  });
+
+  test("accepts one result, and only from the instance that got the intent", async () => {
+    const { agent, chart, event, answer, results } = await setUpResult();
+    const other = connectApp(agent, CHART);
+    const payload = { ...event, intentResult: { context: ORDER } };
+    const error = { error: "InvalidArguments" };
+
+    expect(await other.callUnchecked("intentResultRequest", payload)).toEqual(error);
+    expect(results()).toEqual([]);
+
+    expect(await answer({ context: ORDER })).toEqual({});
+    expect(await answer({ context: ORDER })).toEqual(error);
+    expect(results()).toHaveLength(1);
+    expect(chart.received("intentResultResponse")).toHaveLength(2);
+  });
+
+  describe("disconnecting before the handler returns", () => {
+    test("the handling app: reports NoResultReturned", async () => {
+      const { agent, chart, results } = await setUpResult();
+
+      agent.disconnect(chart.instanceId);
+
+      expect(results().map(({ payload }) => payload)).toEqual([{ error: "NoResultReturned" }]);
+    });
+
+    test("the app that raised the intent: accepts the result and drops it", async () => {
+      const { agent, blotter, answer, results } = await setUpResult();
+
+      agent.disconnect(blotter.instanceId);
+
+      expect(await answer({ context: ORDER })).toEqual({});
+      expect(results()).toEqual([]);
+    });
   });
 });

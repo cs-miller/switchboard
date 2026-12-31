@@ -1,4 +1,4 @@
-import { ChannelError, FDC3_VERSION, ResolveError } from "@finos/fdc3-standard";
+import { ChannelError, FDC3_VERSION, ResolveError, ResultError } from "@finos/fdc3-standard";
 import type { ImplementationMetadata } from "@finos/fdc3-standard";
 import { Channels, isContext, RECOMMENDED_USER_CHANNELS } from "./channels.ts";
 import type { Channel, ContextMetadata, StoredContext } from "./channels.ts";
@@ -49,6 +49,8 @@ export class DesktopAgent {
   readonly #instances: InstanceRegistry;
   readonly #channels: Channels;
   readonly #intents: Intents;
+  /** Delivered intents whose handler has not returned yet, by the intentEvent's eventUuid. */
+  readonly #pendingResults = new Map<string, PendingResult>();
   readonly #provider: string;
   readonly #providerVersion: string | undefined;
   readonly #identityMatcher: IdentityMatcher;
@@ -127,6 +129,12 @@ export class DesktopAgent {
     this.#instances.remove(instanceId);
     this.#channels.removeInstance(instanceId);
     this.#intents.removeInstance(instanceId);
+    for (const [eventUuid, pending] of this.#pendingResults) {
+      if (pending.handler.instanceId === instanceId) {
+        this.#pendingResults.delete(eventUuid);
+        this.#sendResult(pending, { error: ResultError.NoResultReturned });
+      }
+    }
   }
 
   /**
@@ -477,6 +485,37 @@ export class DesktopAgent {
           payload: outcome,
         });
       }
+      case "intentResultRequest": {
+        const { intentEventUuid, intentResult, metadata } = request.payload;
+        const pending = this.#pendingResults.get(intentEventUuid);
+        const meta = this.#responseMeta(instance, request);
+        if (pending?.handler !== instance) {
+          return instance.send({
+            type: "intentResultResponse",
+            meta,
+            payload: { error: ResolveError.InvalidArguments },
+          });
+        }
+        this.#pendingResults.delete(intentEventUuid);
+        const result = this.#validResult(intentResult);
+        instance.send({
+          type: "intentResultResponse",
+          meta,
+          payload: result ? {} : { error: ResolveError.InvalidArguments },
+        });
+        if (!result) {
+          return this.#sendResult(pending, { error: ResultError.NoResultReturned });
+        }
+        return this.#sendResult(pending, {
+          intentResult: result,
+          resultMetadata: this.#contextMetadata(instance, {
+            // Only a context comes with metadata from the app, and the spec gives the agent's
+            // traceId precedence over the handler's: the one the intent was delivered with.
+            ...(result.context && metadata),
+            traceId: pending.traceId,
+          }),
+        });
+      }
       case "heartbeatAcknowledgementRequest":
         return;
       default:
@@ -527,6 +566,8 @@ export class DesktopAgent {
     if (typeof options === "string") {
       return { error: options };
     }
+    // The timestamp is when the intent was raised, so take it before asking the user.
+    const contextMetadata = this.#contextMetadata(instance, metadata);
     const choice = await this.#choose(instance, context, options);
     // Asking the user takes time, in which either instance may have gone.
     if (this.#instances.get(instance.instanceId) !== instance) {
@@ -546,13 +587,20 @@ export class DesktopAgent {
     if (!target || !listening) {
       return { error: ResolveError.TargetInstanceUnavailable };
     }
+    const meta = this.#eventMeta();
+    this.#pendingResults.set(meta.eventUuid, {
+      raiser: instance,
+      request,
+      handler: target,
+      traceId: contextMetadata.traceId,
+    });
     target.send({
       type: "intentEvent",
-      meta: this.#eventMeta(),
+      meta,
       payload: {
         intent: choice.intent,
         context,
-        metadata: this.#contextMetadata(instance, metadata),
+        metadata: contextMetadata,
         raiseIntentRequestUuid: request.meta.requestUuid,
       },
     });
@@ -594,6 +642,47 @@ export class DesktopAgent {
       return offered ?? ResolveError.ResolverUnavailable;
     } catch {
       return ResolveError.ResolverUnavailable;
+    }
+  }
+
+  /**
+   * The result an intent handler returned, or `undefined` if it is not valid: a context, a
+   * channel this agent has, or neither for a handler that returned nothing.
+   */
+  #validResult(result: unknown): DACP.IntentResult | undefined {
+    if (typeof result !== "object" || result === null) {
+      return undefined;
+    }
+    const context = "context" in result ? result.context : undefined;
+    const reference = "channel" in result ? result.channel : undefined;
+    if (reference === undefined) {
+      return context === undefined ? {} : isContext(context) ? { context } : undefined;
+    }
+    if (
+      context !== undefined ||
+      typeof reference !== "object" ||
+      reference === null ||
+      !("id" in reference) ||
+      typeof reference.id !== "string"
+    ) {
+      return undefined;
+    }
+    // Send the agent's own record, not what the handler says about the channel.
+    const channel = this.#channels.get(reference.id);
+    return channel && { channel };
+  }
+
+  /** Sends an intent's result to the app that raised it, unless it has disconnected. */
+  #sendResult(
+    { raiser, request }: PendingResult,
+    payload: DACP.RaiseIntentResultResponsePayload,
+  ): void {
+    if (this.#instances.get(raiser.instanceId) === raiser) {
+      raiser.send({
+        type: "raiseIntentResultResponse",
+        meta: this.#responseMeta(raiser, request),
+        payload,
+      });
     }
   }
 
@@ -698,6 +787,15 @@ export class DesktopAgent {
       appMetadata: toAppMetadata(app, instanceId),
     };
   }
+}
+
+/** A delivered intent, waiting for its handler to return. */
+interface PendingResult {
+  raiser: AppInstance;
+  request: DACP.RaiseIntentRequest | DACP.RaiseIntentForContextRequest;
+  handler: AppInstance;
+  /** The trace id the intent was delivered with. */
+  traceId: string;
 }
 
 /** What came of raising an intent; `appIntents` holds the options when one must be picked. */
