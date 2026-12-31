@@ -7,15 +7,22 @@ import { AppHandlers } from "./handlers/apps.ts";
 import { ChannelHandlers } from "./handlers/channels.ts";
 import type { RequestHandlers, RequestsByType, RequestType } from "./handlers/handler.ts";
 import { IntentHandlers } from "./handlers/intents.ts";
+import { LifecycleHandlers } from "./handlers/lifecycle.ts";
+import type { AppCloser } from "./handlers/lifecycle.ts";
 import { matchOriginAndPath, parseUrl } from "./identity.ts";
 import type { IdentityMatcher } from "./identity.ts";
 import { InstanceRegistry } from "./instances.ts";
 import type { AppInstance } from "./instances.ts";
 import { Intents } from "./intents.ts";
 import type { IntentResolver } from "./intents.ts";
-import { isAppRequestMessage, notImplementedResponse } from "./messages.ts";
+import { Launches } from "./launches.ts";
+import type { AppLauncher } from "./launches.ts";
+import { isAppRequestMessage } from "./messages.ts";
 import type { DACP } from "./messages.ts";
 import { Metadata } from "./metadata.ts";
+
+/** The shortest time the spec lets an agent allow by default. */
+const DEFAULT_LAUNCH_TIMEOUT_MS = 15_000;
 
 export interface DesktopAgentOptions {
   /** App Directory records. Records whose `fdc3Version` excludes 3.0 are left out. */
@@ -35,6 +42,15 @@ export interface DesktopAgentOptions {
    * options go back to the app, whose client shows the intent resolver injected into it.
    */
   resolveIntent?: IntentResolver;
+  /** Starts a new instance of an app. Without it, apps cannot open other apps. */
+  launchApp?: AppLauncher;
+  /**
+   * How long a launched app has to connect and add the listener for what it was launched
+   * with. Defaults to 15 seconds.
+   */
+  launchTimeoutMs?: number;
+  /** Closes an app that asks to be closed. Without it, apps cannot close themselves. */
+  closeApp?: AppCloser;
   uuid?: () => string;
   now?: () => Date;
 }
@@ -53,6 +69,7 @@ export class DesktopAgent {
   readonly #instances: InstanceRegistry;
   readonly #channels: Channels;
   readonly #intents: Intents;
+  readonly #launches: Launches;
   readonly #appHandlers: AppHandlers;
   readonly #channelHandlers: ChannelHandlers;
   readonly #intentHandlers: IntentHandlers;
@@ -79,6 +96,12 @@ export class DesktopAgent {
     this.#instances = instances;
     this.#channels = channels;
     this.#intents = intents;
+    const launches = new Launches({
+      launcher: options.launchApp,
+      timeoutMs: options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS,
+      uuid,
+    });
+    this.#launches = launches;
     this.#appHandlers = new AppHandlers({
       directory,
       instances,
@@ -86,7 +109,7 @@ export class DesktopAgent {
       provider: options.provider ?? "switchboard",
       providerVersion: options.providerVersion,
     });
-    this.#channelHandlers = new ChannelHandlers({ channels, instances, metadata });
+    this.#channelHandlers = new ChannelHandlers({ channels, instances, launches, metadata });
     this.#intentHandlers = new IntentHandlers({
       directory,
       instances,
@@ -96,18 +119,25 @@ export class DesktopAgent {
       resolveIntent: options.resolveIntent,
     });
 
-    // Answer with an error, so the app does not wait for a timeout.
-    const notImplemented = (instance: AppInstance, request: DACP.AppRequestMessage): void => {
-      instance.send(notImplementedResponse(request, metadata.response(instance, request)));
-    };
+    const lifecycleHandlers = new LifecycleHandlers({
+      directory,
+      instances,
+      channels,
+      launches,
+      metadata,
+      closeApp: options.closeApp,
+      disconnect: (instanceId) => {
+        this.disconnect(instanceId);
+      },
+    });
+
     // TypeScript reports a request type missing from this table.
     this.#handlers = {
       ...this.#appHandlers.handlers,
       ...this.#channelHandlers.handlers,
       ...this.#intentHandlers.handlers,
+      ...lifecycleHandlers.handlers,
       heartbeatAcknowledgementRequest: () => {},
-      openRequest: notImplemented,
-      closeRequest: notImplemented,
     };
   }
 
@@ -116,11 +146,13 @@ export class DesktopAgent {
    * that receives messages through `send`.
    *
    * @param origin The origin the request actually came from, as the host observed it.
+   * @param launchId The id `launchApp` was given, if this is the window or frame it opened.
    */
   connect(
     request: DACP.WebConnectionProtocol4ValidateAppIdentity,
     origin: string,
     send: AppInstance["send"],
+    launchId?: string,
   ): ConnectResult {
     const meta = {
       connectionAttemptUuid: request.meta.connectionAttemptUuid,
@@ -141,12 +173,24 @@ export class DesktopAgent {
     if (identity.origin !== origin || actual.origin !== origin) {
       return fail("identityUrl and actualUrl must have the origin the request came from");
     }
-    const app = this.directory.all().find((record) => this.#identityMatcher(identity, record));
+    // Several records can match an URL, so try the one that was launched first.
+    const awaited = launchId === undefined ? undefined : this.#launches.awaitedApp(launchId);
+    const app = [...(awaited ? [awaited] : []), ...this.directory.all()].find((record) =>
+      this.#identityMatcher(identity, record),
+    );
     if (!app) {
       return fail(`No app in the directory matches ${identityUrl}`);
     }
 
-    const instance = this.#instances.add(app.appId, send, { instanceId, instanceUuid });
+    // A new window can start with a copy of the ids of the window that opened it, so ignore
+    // the ids a launched app presents. An app that is not the one launched (a login page, say)
+    // connects as usual, and the launch keeps waiting.
+    const isLaunched = launchId !== undefined && app === awaited;
+    const previous = isLaunched ? undefined : { instanceId, instanceUuid };
+    const instance = this.#instances.add(app.appId, send, previous);
+    if (isLaunched) {
+      this.#launches.connected(launchId, instance);
+    }
     return {
       type: "WCP5ValidateAppIdentityResponse",
       meta,
@@ -166,6 +210,7 @@ export class DesktopAgent {
     this.#channels.removeInstance(instanceId);
     this.#intents.removeInstance(instanceId);
     this.#intentHandlers.abandonResults(instanceId);
+    this.#launches.removeInstance(instanceId);
   }
 
   /**
