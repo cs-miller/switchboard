@@ -9,6 +9,7 @@ import type { RequestHandlers, RequestsByType, RequestType } from "./handlers/ha
 import { IntentHandlers } from "./handlers/intents.ts";
 import { LifecycleHandlers } from "./handlers/lifecycle.ts";
 import type { AppCloser } from "./handlers/lifecycle.ts";
+import { Heartbeats } from "./heartbeats.ts";
 import { matchOriginAndPath, parseUrl } from "./identity.ts";
 import type { IdentityMatcher } from "./identity.ts";
 import { InstanceRegistry } from "./instances.ts";
@@ -23,6 +24,9 @@ import { Metadata } from "./metadata.ts";
 
 /** The shortest time the spec lets an agent allow by default. */
 const DEFAULT_LAUNCH_TIMEOUT_MS = 15_000;
+
+/** Slow, because an app that is disconnected by mistake stops working until it reloads. */
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 
 export interface DesktopAgentOptions {
   /** App Directory records. Records whose `fdc3Version` excludes 3.0 are left out. */
@@ -51,6 +55,13 @@ export interface DesktopAgentOptions {
   launchTimeoutMs?: number;
   /** Closes an app that asks to be closed. Without it, apps cannot close themselves. */
   closeApp?: AppCloser;
+  /**
+   * How often to check that each app still responds, or `null` to never check. An app that
+   * leaves three checks in a row unanswered is disconnected. Defaults to 30 seconds.
+   */
+  heartbeatIntervalMs?: number | null;
+  /** Called after an app that stopped responding has been disconnected. */
+  onUnresponsive?: (app: Pick<AppInstance, "appId" | "instanceId">) => void;
   uuid?: () => string;
   now?: () => Date;
 }
@@ -70,6 +81,7 @@ export class DesktopAgent {
   readonly #channels: Channels;
   readonly #intents: Intents;
   readonly #launches: Launches;
+  readonly #heartbeats: Heartbeats;
   readonly #appHandlers: AppHandlers;
   readonly #channelHandlers: ChannelHandlers;
   readonly #intentHandlers: IntentHandlers;
@@ -102,6 +114,19 @@ export class DesktopAgent {
       uuid,
     });
     this.#launches = launches;
+    this.#heartbeats = new Heartbeats({
+      intervalMs:
+        options.heartbeatIntervalMs === undefined
+          ? DEFAULT_HEARTBEAT_INTERVAL_MS
+          : options.heartbeatIntervalMs,
+      send: (instance) => {
+        instance.send({ type: "heartbeatEvent", meta: metadata.event(), payload: {} });
+      },
+      onUnresponsive: ({ appId, instanceId }) => {
+        this.disconnect(instanceId);
+        options.onUnresponsive?.({ appId, instanceId });
+      },
+    });
     this.#appHandlers = new AppHandlers({
       directory,
       instances,
@@ -138,6 +163,7 @@ export class DesktopAgent {
       ...this.#channelHandlers.handlers,
       ...this.#intentHandlers.handlers,
       ...lifecycleHandlers.handlers,
+      // Nothing to do: `receive` notes every message as a sign of life.
       heartbeatAcknowledgementRequest: () => {},
     };
   }
@@ -189,6 +215,7 @@ export class DesktopAgent {
     const isLaunched = launchId !== undefined && app === awaited;
     const previous = isLaunched ? undefined : { instanceId, instanceUuid };
     const instance = this.#instances.add(app.appId, send, previous);
+    this.#heartbeats.start(instance);
     if (isLaunched) {
       this.#launches.connected(launchId, instance);
     }
@@ -207,6 +234,7 @@ export class DesktopAgent {
   /** Forgets an instance, for example after WCP6Goodbye or when its window closes. */
   disconnect(instanceId: string): void {
     this.#instances.remove(instanceId);
+    this.#heartbeats.stop(instanceId);
     this.#channelHandlers.leavePrivateChannels(instanceId);
     this.#channels.removeInstance(instanceId);
     this.#intents.removeInstance(instanceId);
@@ -233,6 +261,7 @@ export class DesktopAgent {
     if (!instance) {
       throw new Error(`No connected instance ${instanceId}`);
     }
+    this.#heartbeats.alive(instanceId);
     if (!isAppRequestMessage(request)) {
       this.#onInvalidMessage?.(instanceId, request);
       return;

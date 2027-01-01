@@ -52,6 +52,8 @@ export function createAgent(options: Partial<DesktopAgentOptions> = {}): Desktop
     providerVersion: "0.0.0",
     uuid: () => `uuid-${++next}`,
     now: () => new Date(0),
+    // Off, so that tests only see the messages and timers they are about.
+    heartbeatIntervalMs: null,
     ...options,
   });
 }
@@ -145,5 +147,5 @@ export function connectApp(
     );
   }
 
-  return { ...result.payload, inbox, call, callUnchecked, received };
+  return { ...result.payload, inbox, send, call, callUnchecked, received };
 }
