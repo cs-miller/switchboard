@@ -2,6 +2,7 @@ import { ResolveError } from "@finos/fdc3-standard";
 import { toAppMetadata } from "./directory/directory.ts";
 import type { AppDirectory } from "./directory/directory.ts";
 import type { DirectoryApp, DirectoryIntent } from "./directory/types.ts";
+import type { Heartbeats } from "./heartbeats.ts";
 import type { InstanceRegistry } from "./instances.ts";
 import type { DACP } from "./messages.ts";
 
@@ -70,11 +71,13 @@ export interface IntentTarget {
 export class Intents {
   readonly #directory: AppDirectory;
   readonly #instances: InstanceRegistry;
+  readonly #heartbeats: Heartbeats;
   readonly #listeners = new Map<string, IntentListener>();
 
-  constructor(directory: AppDirectory, instances: InstanceRegistry) {
+  constructor(directory: AppDirectory, instances: InstanceRegistry, heartbeats: Heartbeats) {
     this.#directory = directory;
     this.#instances = instances;
+    this.#heartbeats = heartbeats;
   }
 
   /**
@@ -117,7 +120,7 @@ export class Intents {
   /**
    * The apps and instances that can handle an intent, or `undefined` if there are none.
    * An app is listed when its directory record declares the intent, and each of its
-   * running instances when it has a listener the intent could be delivered to. An
+   * running instances when it responds and has a listener the intent could be delivered to. An
    * instance may listen for an intent its app does not declare; then only it is listed.
    */
   find(intent: string, criteria: IntentCriteria): AppIntent | undefined {
@@ -164,6 +167,9 @@ export class Intents {
       handlers.push({ ...toAppMetadata(app), ...result });
     }
     for (const { instanceId } of this.#instances.ofApp(app.appId)) {
+      if (!this.#heartbeats.isResponsive(instanceId)) {
+        continue;
+      }
       const canDeliver = this.#listenersOf(instanceId, intent).some(({ contextTypes }) =>
         // A listener for every type says nothing about which types the app supports, so the
         // app's declaration decides, if it has one.

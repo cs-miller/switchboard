@@ -97,11 +97,11 @@ describe("launching and closing through the reference client", () => {
     await expect(blotter.fdc3.close()).rejects.toThrow(CloseError.ErrorOnClose);
   });
 
-  test("the client answers heartbeats, so it stays connected", async () => {
-    const unresponsive: Array<string> = [];
+  test("the client answers heartbeats, so it counts as responsive", async () => {
+    const changes: Array<string> = [];
     const { blotter } = await setUp(undefined, {
       heartbeatIntervalMs: 10,
-      onUnresponsive: ({ appId }) => unresponsive.push(appId),
+      onResponsiveChange: ({ appId }) => changes.push(appId),
     });
 
     await new Promise<void>((resolve) => {
@@ -109,6 +109,6 @@ describe("launching and closing through the reference client", () => {
     });
 
     await expect(blotter.fdc3.getInfo()).resolves.toMatchObject({ fdc3Version: "3.0" });
-    expect(unresponsive).toEqual([]);
+    expect(changes).toEqual([]);
   });
 });
