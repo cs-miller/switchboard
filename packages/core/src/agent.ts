@@ -25,6 +25,7 @@ import { Metadata } from "./metadata.ts";
 /** The shortest time the spec lets an agent allow by default. */
 const DEFAULT_LAUNCH_TIMEOUT_MS = 15_000;
 
+/** Slow, because an app that is disconnected by mistake stops working until it reloads. */
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 
 export interface DesktopAgentOptions {
@@ -55,19 +56,12 @@ export interface DesktopAgentOptions {
   /** Closes an app that asks to be closed. Without it, apps cannot close themselves. */
   closeApp?: AppCloser;
   /**
-   * How often to check that each app still responds, or `null` to never check. Defaults to
-   * 30 seconds. An app that leaves three checks in a row unanswered gets no intents until it
-   * responds again. It stays connected, as it may only be paused.
+   * How often to check that each app still responds, or `null` to never check. An app that
+   * leaves three checks in a row unanswered is disconnected. Defaults to 30 seconds.
    */
   heartbeatIntervalMs?: number | null;
-  /**
-   * Called when an app stops responding, and when it responds again. A host that knows the app
-   * will not come back should call `disconnect`.
-   */
-  onResponsiveChange?: (
-    app: Pick<AppInstance, "appId" | "instanceId">,
-    isResponsive: boolean,
-  ) => void;
+  /** Called after an app that stopped responding has been disconnected. */
+  onUnresponsive?: (app: Pick<AppInstance, "appId" | "instanceId">) => void;
   uuid?: () => string;
   now?: () => Date;
 }
@@ -110,20 +104,7 @@ export class DesktopAgent {
     const { directory } = this;
     const instances = new InstanceRegistry(uuid);
     const channels = new Channels(options.userChannels ?? RECOMMENDED_USER_CHANNELS);
-    const heartbeats = new Heartbeats({
-      intervalMs:
-        options.heartbeatIntervalMs === undefined
-          ? DEFAULT_HEARTBEAT_INTERVAL_MS
-          : options.heartbeatIntervalMs,
-      send: (instance) => {
-        instance.send({ type: "heartbeatEvent", meta: metadata.event(), payload: {} });
-      },
-      onChange: ({ appId, instanceId }, isResponsive) => {
-        options.onResponsiveChange?.({ appId, instanceId }, isResponsive);
-      },
-    });
-    this.#heartbeats = heartbeats;
-    const intents = new Intents(directory, instances, heartbeats);
+    const intents = new Intents(directory, instances);
     this.#instances = instances;
     this.#channels = channels;
     this.#intents = intents;
@@ -133,6 +114,19 @@ export class DesktopAgent {
       uuid,
     });
     this.#launches = launches;
+    this.#heartbeats = new Heartbeats({
+      intervalMs:
+        options.heartbeatIntervalMs === undefined
+          ? DEFAULT_HEARTBEAT_INTERVAL_MS
+          : options.heartbeatIntervalMs,
+      send: (instance) => {
+        instance.send({ type: "heartbeatEvent", meta: metadata.event(), payload: {} });
+      },
+      onUnresponsive: ({ appId, instanceId }) => {
+        this.disconnect(instanceId);
+        options.onUnresponsive?.({ appId, instanceId });
+      },
+    });
     this.#appHandlers = new AppHandlers({
       directory,
       instances,
