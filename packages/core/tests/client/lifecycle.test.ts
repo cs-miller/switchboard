@@ -1,6 +1,7 @@
 import { CloseError, OpenError } from "@finos/fdc3-standard";
 import type { Context, ContextMetadata } from "@finos/fdc3-standard";
 import { describe, expect, test } from "vite-plus/test";
+import { NEW_INSTANCE_ID } from "../../src/index.ts";
 import type { DesktopAgentOptions } from "../../src/index.ts";
 import { createAgent } from "../fixtures.ts";
 import { connectClient, settle } from "./harness.ts";
@@ -27,7 +28,7 @@ async function setUp(
   return { blotter };
 }
 
-describe("open and close through the reference client", () => {
+describe("launching and closing through the reference client", () => {
   test("open resolves to the new instance", async () => {
     const { blotter } = await setUp();
 
@@ -67,6 +68,27 @@ describe("open and close through the reference client", () => {
     await expect(blotter.fdc3.open({ appId: "chart" }, INSTRUMENT)).rejects.toThrow(
       OpenError.AppTimeout,
     );
+  });
+
+  test("raiseIntent launches a new instance when the user picks one in the resolver", async () => {
+    const handled: Array<string> = [];
+    const { blotter } = await setUp(async ({ fdc3, instanceId }) => {
+      await fdc3.addIntentListener("ViewChart", async () => {
+        handled.push(instanceId);
+      });
+    });
+    await blotter.fdc3.raiseIntent("ViewChart", INSTRUMENT, { appId: "chart" }, true);
+    blotter.intentResolver.choose = ([{ intent }]) => ({
+      intent: intent.name,
+      appId: { appId: "chart", instanceId: NEW_INSTANCE_ID },
+    });
+
+    const { source } = await blotter.fdc3.raiseIntent("ViewChart", INSTRUMENT, { appId: "chart" });
+    await settle();
+
+    expect(blotter.intentResolver.requests).toHaveLength(1);
+    expect(handled).toEqual([expect.any(String), source.instanceId]);
+    expect(handled[0]).not.toBe(handled[1]);
   });
 
   test("close rejects when the host cannot close the app", async () => {

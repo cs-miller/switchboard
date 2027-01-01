@@ -38,11 +38,11 @@ export interface DesktopAgentOptions {
   /** Called with each message that is not a well-formed request. Such messages are ignored. */
   onInvalidMessage?: (instanceId: string, message: unknown) => void;
   /**
-   * Picks who handles a raised intent when several running instances could. Without it, the
+   * Picks who handles a raised intent when there are several options. Without it, the
    * options go back to the app, whose client shows the intent resolver injected into it.
    */
   resolveIntent?: IntentResolver;
-  /** Starts a new instance of an app. Without it, apps cannot open other apps. */
+  /** Starts a new instance of an app. Without it, only running instances can be used. */
   launchApp?: AppLauncher;
   /**
    * How long a launched app has to connect and add the listener for what it was launched
@@ -115,6 +115,7 @@ export class DesktopAgent {
       instances,
       channels,
       intents,
+      launches,
       metadata,
       resolveIntent: options.resolveIntent,
     });

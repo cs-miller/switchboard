@@ -7,6 +7,14 @@ import type { DACP } from "./messages.ts";
 
 export type AppIntent = DACP.AppIntent;
 
+/**
+ * The `instanceId` a resolver returns when the user picks a new instance of an app. A resolver
+ * injected into an app answers the app's client, which raises the intent again for the app
+ * and instance returned. Without this id, that request would look like one that leaves the
+ * choice open, and the agent would ask the user again.
+ */
+export const NEW_INSTANCE_ID = "switchboard.new-instance";
+
 interface IntentListener {
   instanceId: string;
   intent: string;
@@ -21,14 +29,15 @@ export interface IntentCriteria {
   resultType?: string | undefined;
 }
 
-/** A raised intent that more than one running instance could handle. */
+/** A raised intent that can be handled in more than one way. */
 export interface IntentChoiceRequest {
   /** The instance that raised the intent. */
   source: DACP.AppIdentifier;
   context: DACP.Context;
   /**
-   * The options, each a running instance. There are several intents only when the app
-   * called `raiseIntentForContext`.
+   * The options: running instances, and apps without an `instanceId`, which stand for
+   * launching a new instance. There are several intents only when the app called
+   * `raiseIntentForContext`.
    */
   appIntents: Array<AppIntent>;
 }
@@ -36,7 +45,9 @@ export interface IntentChoiceRequest {
 /** The option picked from an {@link IntentChoiceRequest}. */
 export interface IntentChoice {
   intent: string;
-  instanceId: string;
+  appId: string;
+  /** Left out, or {@link NEW_INSTANCE_ID}, to launch a new instance of the app. */
+  instanceId?: string | undefined;
 }
 
 /**
@@ -128,6 +139,12 @@ export class Intents {
     return [...names].flatMap((name) => this.find(name, criteria) ?? []);
   }
 
+  /** Whether an instance has a listener that an intent with this context can go to. */
+  canDeliver(instanceId: string, intent: string, contextType: string): boolean {
+    const found = this.find(intent, { contextType });
+    return found?.apps.some((app) => app.instanceId === instanceId) ?? false;
+  }
+
   #handlers(
     app: DirectoryApp,
     intent: string,
@@ -183,34 +200,37 @@ function returnsType(declared: string | undefined, requested: string): boolean {
 }
 
 /**
- * Narrows the handlers found for a raised intent to the running instances it could be
- * delivered to, or gives the error to report when there are none. The agent cannot launch
- * apps yet, so where it would have to, the error is `ResolverUnavailable`: FDC3 has no "not
- * implemented" error, and defines this one as the agent being unable to handle the request.
+ * Narrows the handlers found for a raised intent to the options for handling it, or gives the
+ * error to report when there are none. An option without an `instanceId` is a new instance of
+ * the app, and is only there if the host can launch apps.
  */
-export function runningHandlers(
+export function intentOptions(
   found: Array<AppIntent>,
   { appId, instanceId, newInstance }: IntentTarget,
+  canLaunch: boolean,
 ): Array<AppIntent> | ResolveError {
   const matching = keepApps(found, (app) => appId === undefined || app.appId === appId);
   if (matching.length === 0) {
     return ResolveError.NoAppsFound;
   }
-  const running = keepApps(matching, (app) =>
-    instanceId === undefined ? app.instanceId !== undefined : app.instanceId === instanceId,
-  );
   if (newInstance === true) {
-    return ResolveError.ResolverUnavailable;
-  }
-  if (running.length > 0) {
-    return running;
+    // Launching must start a new instance even if the target names a running one.
+    const launchable = keepApps(matching, (app) => app.instanceId === undefined);
+    if (launchable.length === 0) {
+      return ResolveError.TargetAppUnavailable;
+    }
+    return canLaunch ? launchable : ResolveError.ResolverUnavailable;
   }
   if (instanceId !== undefined) {
-    return ResolveError.IntentDeliveryFailed;
+    const target = keepApps(matching, (app) => app.instanceId === instanceId);
+    return target.length > 0 ? target : ResolveError.IntentDeliveryFailed;
   }
-  return newInstance === false
-    ? ResolveError.TargetInstanceUnavailable
-    : ResolveError.ResolverUnavailable;
+  if (newInstance === false) {
+    const running = keepApps(matching, (app) => app.instanceId !== undefined);
+    return running.length > 0 ? running : ResolveError.TargetInstanceUnavailable;
+  }
+  const options = keepApps(matching, (app) => canLaunch || app.instanceId !== undefined);
+  return options.length > 0 ? options : ResolveError.ResolverUnavailable;
 }
 
 /** Filters each intent's apps, dropping the intents left with none. */

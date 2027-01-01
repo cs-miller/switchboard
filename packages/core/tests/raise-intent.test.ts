@@ -214,7 +214,7 @@ describe("raiseIntent", () => {
       });
     });
 
-    test("with ResolverUnavailable when it would have to launch an app", async () => {
+    test("with ResolverUnavailable when it would have to launch an app but the host cannot", async () => {
       const { blotter, chart } = await setUp();
       const error = { error: "ResolverUnavailable" };
 
@@ -293,6 +293,7 @@ describe("a host's resolveIntent", () => {
     let instanceId = "";
     const { agent, blotter, chart, other, requests } = await setUpChoice(async () => ({
       intent: "ViewChart",
+      appId: "chart",
       instanceId,
     }));
     ({ instanceId } = other);
@@ -316,7 +317,7 @@ describe("a host's resolveIntent", () => {
     { name: "cancels", choose: async () => null, error: "UserCancelledResolution" },
     {
       name: "picks something not offered",
-      choose: async () => ({ intent: "ViewChart", instanceId: "nope" }),
+      choose: async () => ({ intent: "ViewChart", appId: "chart", instanceId: "nope" }),
       error: "ResolverUnavailable",
     },
     {
@@ -340,7 +341,7 @@ describe("a host's resolveIntent", () => {
 
     const raised = raise(blotter);
     time = 2;
-    choose({ intent: "ViewChart", instanceId: other.instanceId });
+    choose({ intent: "ViewChart", appId: "chart", instanceId: other.instanceId });
     await raised;
 
     const [event] = other.received("intentEvent");
@@ -354,7 +355,7 @@ describe("a host's resolveIntent", () => {
 
     const raised = raise(blotter);
     agent.disconnect(other.instanceId);
-    choose({ intent: "ViewChart", instanceId: other.instanceId });
+    choose({ intent: "ViewChart", appId: "chart", instanceId: other.instanceId });
 
     expect(await raised).toEqual({ error: "TargetInstanceUnavailable" });
   });
@@ -365,7 +366,7 @@ describe("a host's resolveIntent", () => {
 
     const raised = raise(blotter);
     agent.disconnect(blotter.instanceId);
-    choose({ intent: "ViewChart", instanceId: other.instanceId });
+    choose({ intent: "ViewChart", appId: "chart", instanceId: other.instanceId });
 
     await expect(raised).rejects.toThrow("No response");
     expect(other.received("intentEvent")).toEqual([]);
