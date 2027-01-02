@@ -12,7 +12,7 @@ An FDC3 3.0 Desktop Agent. `packages/core` is the environment-agnostic core (bro
 
 - Depend on `@finos/fdc3-standard` and `@finos/fdc3-schema` for API and message types.
 - Do not read Desktop Agent implementations (`@finos/fdc3-web-impl`, FDC3 Sail, and the like): this agent is written from the spec. The app-side client (`@finos/fdc3`, `@finos/fdc3-get-agent`, `@finos/fdc3-agent-proxy`) may be read.
-- `packages/core/tests/client/` runs the reference client against the agent in memory; the FDC3 conformance suite is the end goal.
+- `packages/core/tests/client/` runs the reference client against the agent in memory. `vp run test:conformance` in `apps/test-platform` runs the FDC3 conformance suite in a browser; passing it is the end goal.
 
 <!--VITE PLUS START-->
 

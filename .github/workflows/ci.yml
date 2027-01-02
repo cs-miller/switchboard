@@ -27,3 +27,18 @@ jobs:
           cache_key_prefix: mise-v1-${{ hashFiles('package.json') }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm run ready
+
+  # Includes the FDC3 conformance suite, which takes about three minutes.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          cache_key_prefix: mise-v1-${{ hashFiles('package.json') }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter test-platform exec playwright install --with-deps --only-shell chromium
+      - run: pnpm --filter test-platform exec playwright test

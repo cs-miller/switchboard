@@ -1,0 +1,49 @@
+{
+  "applications": [
+    {
+      "appId": "blotter",
+      "title": "Blotter",
+      "description": "Broadcasts instruments and raises intents",
+      "type": "web",
+      "details": {
+        "url": "http://localhost:4001/?app=blotter"
+      }
+    },
+    {
+      "appId": "chart",
+      "title": "Chart",
+      "description": "Listens for ViewChart",
+      "type": "web",
+      "details": {
+        "url": "http://localhost:4001/?app=chart"
+      },
+      "interop": {
+        "intents": {
+          "listensFor": {
+            "ViewChart": {
+              "contexts": ["fdc3.instrument"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "appId": "news",
+      "title": "News",
+      "description": "Listens for ViewNews",
+      "type": "web",
+      "details": {
+        "url": "http://localhost:4001/?app=news"
+      },
+      "interop": {
+        "intents": {
+          "listensFor": {
+            "ViewNews": {
+              "contexts": ["fdc3.instrument"]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

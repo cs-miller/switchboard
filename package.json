@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "ready": "vp check && vp run -r test && vp run -r build",
+    "platform": "vp run --parallel -F './apps/*' -F conformance-suite dev",
     "prepare": "vp config"
   },
   "devDependencies": {
