@@ -10,7 +10,7 @@ import { IntentHandlers } from "./handlers/intents.ts";
 import { LifecycleHandlers } from "./handlers/lifecycle.ts";
 import type { AppCloser } from "./handlers/lifecycle.ts";
 import { Heartbeats } from "./heartbeats.ts";
-import { matchOriginAndPath, parseUrl } from "./identity.ts";
+import { matchUrlParts, parseUrl } from "./identity.ts";
 import type { IdentityMatcher } from "./identity.ts";
 import { InstanceRegistry } from "./instances.ts";
 import type { AppInstance } from "./instances.ts";
@@ -95,7 +95,7 @@ export class DesktopAgent {
       fdc3Version: FDC3_VERSION,
       onExcluded: options.onExcludedApp,
     });
-    this.#identityMatcher = options.identityMatcher ?? matchOriginAndPath;
+    this.#identityMatcher = options.identityMatcher ?? matchUrlParts;
     this.#now = options.now ?? (() => new Date());
     this.#onInvalidMessage = options.onInvalidMessage;
 
@@ -200,11 +200,10 @@ export class DesktopAgent {
     if (identity.origin !== origin || actual.origin !== origin) {
       return fail("identityUrl and actualUrl must have the origin the request came from");
     }
-    // Several records can match an URL, so try the one that was launched first.
+    // Several records can match an URL, so the one that was launched goes before a better match.
     const awaited = launchId === undefined ? undefined : this.#launches.awaitedApp(launchId);
-    const app = [...(awaited ? [awaited] : []), ...this.directory.all()].find((record) =>
-      this.#identityMatcher(identity, record),
-    );
+    const app =
+      awaited && this.#identityMatcher(identity, awaited) > 0 ? awaited : this.#bestMatch(identity);
     if (!app) {
       return fail(`No app in the directory matches ${identityUrl}`);
     }
@@ -229,6 +228,19 @@ export class DesktopAgent {
         implementationMetadata: this.#appHandlers.implementationMetadata(app, instance.instanceId),
       },
     };
+  }
+
+  #bestMatch(identity: URL): DirectoryApp | undefined {
+    let best: DirectoryApp | undefined;
+    let bestScore = 0;
+    for (const record of this.directory.all()) {
+      const score = this.#identityMatcher(identity, record);
+      if (score > bestScore) {
+        best = record;
+        bestScore = score;
+      }
+    }
+    return best;
   }
 
   /** Forgets an instance, for example after WCP6Goodbye or when its window closes. */

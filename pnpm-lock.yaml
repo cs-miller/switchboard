@@ -227,6 +227,19 @@ importers:
         specifier: 'catalog:'
         version: 1.12.0(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(typescript@7.1.2)
 
+  packages/browser:
+    dependencies:
+      '@switchboard/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.12.0(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(typescript@7.1.2)
+
   packages/core:
     dependencies:
       '@finos/fdc3-schema':

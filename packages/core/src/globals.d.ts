@@ -12,6 +12,10 @@ declare class URL {
   readonly href: string;
   readonly origin: string;
   readonly pathname: string;
+  readonly hash: string;
+  readonly searchParams: Iterable<[name: string, value: string]> & {
+    getAll(name: string): Array<string>;
+  };
 }
 
 /** Opaque, because browsers return a number and Node an object. */

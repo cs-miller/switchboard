@@ -5,7 +5,7 @@ const MAX_MISSED = 3;
 
 interface Monitor {
   missed: number;
-  timer: Timer;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 /**
