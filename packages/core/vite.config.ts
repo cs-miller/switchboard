@@ -11,6 +11,7 @@ export default defineConfig({
     dts: {
       generator: "tsrs",
     },
-    exports: true,
+    // In this workspace, packages import each other's source, so nothing needs building first.
+    exports: { devExports: true },
   },
 });

@@ -5,6 +5,7 @@ An FDC3 3.0 Desktop Agent, built so the same core can run in a browser, Electron
 ## Packages
 
 - `packages/core`: the Desktop Agent core. It has no DOM or Node dependencies.
+- `packages/browser`: runs the core in a browser page, and connects apps in its frames and windows over the FDC3 Web Connection Protocol.
 
 ## Development
 

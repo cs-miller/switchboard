@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import type { AppIntent, DACP } from "../src/index.ts";
+import type { AppIntent, DACP, DirectoryApp } from "../src/index.ts";
 import { connectApp, createAgent } from "./fixtures.ts";
 
 const CHART = "https://chart.example.com/app/";
@@ -16,6 +16,23 @@ function found(appIntent: AppIntent | undefined): Array<string> | undefined {
 }
 
 type App = ReturnType<typeof connectApp>;
+
+/** An app that declares ViewChart, and perhaps a display name for it. */
+function declaring(appId: string, displayName?: string): DirectoryApp {
+  return {
+    appId,
+    title: appId,
+    type: "web",
+    details: { url: `https://${appId}.example.com/` },
+    interop: {
+      intents: {
+        listensFor: {
+          ViewChart: { contexts: [], ...(displayName !== undefined && { displayName }) },
+        },
+      },
+    },
+  };
+}
 
 async function find(app: App, payload: DACP.FindIntentRequestPayload) {
   const { appIntent, error } = (
@@ -75,6 +92,20 @@ describe("findIntent", () => {
           { appId: "blotter", title: "Blotter", resultType: "channel" },
         ],
       },
+    });
+  });
+
+  test("returns the display name of the intent, from the first app that gives it one", async () => {
+    const agent = createAgent({
+      apps: [declaring("a"), declaring("b", "View Chart"), declaring("c", "Show Chart")],
+    });
+    const response = await connectApp(agent, "https://a.example.com/").call({
+      type: "findIntentRequest",
+      payload: { intent: "ViewChart" },
+    });
+    expect(response.payload.appIntent?.intent).toEqual({
+      name: "ViewChart",
+      displayName: "View Chart",
     });
   });
 

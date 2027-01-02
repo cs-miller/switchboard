@@ -122,7 +122,22 @@ export class Intents {
    */
   find(intent: string, criteria: IntentCriteria): AppIntent | undefined {
     const apps = this.#directory.all().flatMap((app) => this.#handlers(app, intent, criteria));
-    return apps.length > 0 ? { intent: { name: intent }, apps } : undefined;
+    if (apps.length === 0) {
+      return undefined;
+    }
+    const displayName = this.#displayName(intent);
+    return { intent: { name: intent, ...(displayName !== undefined && { displayName }) }, apps };
+  }
+
+  /**
+   * The name the directory gives an intent for display. Each record that declares the intent
+   * can give one, so the first is used. It is deprecated, but the conformance tests expect it.
+   */
+  #displayName(intent: string): string | undefined {
+    return this.#directory
+      .all()
+      .map((app) => declaredIntent(app, intent)?.displayName)
+      .find((displayName) => displayName !== undefined);
   }
 
   /** Every intent that {@link find} finds a handler for. */
