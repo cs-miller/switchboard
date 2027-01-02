@@ -8,7 +8,6 @@ const INTENTS = new Map([
 ]);
 
 const title = document.querySelector("h1")!;
-const channelSelect = document.querySelector("select")!;
 const ticker = document.querySelector("input")!;
 
 function log(text: string): void {
@@ -41,17 +40,15 @@ async function start(): Promise<void> {
   title.textContent = appMetadata.title ?? appMetadata.appId;
   document.querySelector("#instance")!.textContent = appMetadata.instanceId ?? "";
 
-  channelSelect.append(new Option("none", ""));
-  for (const channel of await fdc3.getUserChannels()) {
-    channelSelect.append(new Option(channel.displayMetadata?.name ?? channel.id, channel.id));
-  }
-  channelSelect.value = (await fdc3.getCurrentChannel())?.id ?? "";
-  channelSelect.addEventListener("change", () => {
-    const { value } = channelSelect;
-    void attempt(value === "" ? "Left channel" : `Joined ${value}`, async () =>
-      value === "" ? fdc3.leaveCurrentChannel() : fdc3.joinUserChannel(value),
-    );
+  const showChannel = async () => {
+    const channel = await fdc3.getCurrentChannel();
+    document.querySelector("#channel")!.textContent =
+      channel?.displayMetadata?.name ?? channel?.id ?? "none";
+  };
+  await fdc3.addEventListener("userChannelChanged", () => {
+    void showChannel();
   });
+  await showChannel();
 
   const actions = {
     Broadcast: async () => fdc3.broadcast(instrument()),

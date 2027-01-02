@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@switchboard/browser": "workspace:*",
-    "@switchboard/core": "workspace:*"
+    "@switchboard/core": "workspace:*",
+    "@switchboard/ui": "workspace:*"
   },
   "devDependencies": {
     "@finos/fdc3": "catalog:",
