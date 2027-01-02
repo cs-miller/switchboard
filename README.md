@@ -6,6 +6,7 @@ An FDC3 3.0 Desktop Agent, built so the same core can run in a browser, Electron
 
 - `packages/core`: the Desktop Agent core. It has no DOM or Node dependencies.
 - `packages/browser`: runs the core in a browser page, and connects apps in its frames and windows over the FDC3 Web Connection Protocol.
+- `packages/ui`: the channel selector and intent resolver, which a platform can have shown inside apps or show in its own page.
 
 - `apps/test-platform`: a minimal platform to try the agent and test it with. It opens the apps of an App Directory in frames or windows.
 - `apps/test-app`: a small app for it to open, which plays several apps.
@@ -27,7 +28,7 @@ To test in a browser, run `pnpm exec playwright install chromium` once in `apps/
 
 ```bash
 vp run test:e2e          # the test platform and its test app, in seconds
-vp run test:conformance  # the automated FDC3 conformance tests, in about three minutes
+vp run test:conformance  # the FDC3 conformance tests, in about three minutes
 ```
 
 To watch the conformance tests, start the test platform, choose "Conformance suite", open "FDC3 Conformance Framework" and run a pack.

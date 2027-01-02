@@ -66,7 +66,13 @@ function closeWindow(window: Window): void {
 const apps = await loadDirectory(
   new URLSearchParams(location.search).get("directory") ?? "/directory.json",
 );
-new BrowserHost(window, { apps, openWindow: openFrame, closeWindow });
+new BrowserHost(window, {
+  apps,
+  openWindow: openFrame,
+  closeWindow,
+  channelSelectorUrl: new URL("/channel-selector.html", location.href).href,
+  intentResolverUrl: new URL("/intent-resolver.html", location.href).href,
+});
 
 for (const app of apps) {
   const item = document.createElement("li");

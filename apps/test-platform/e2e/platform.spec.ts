@@ -16,20 +16,77 @@ async function connected(app: FrameLocator): Promise<FrameLocator> {
   return app;
 }
 
+/** Raises an intent that a running chart or a new one can handle. */
+async function raiseViewChart(page: Page) {
+  const chart = await openApp(page, "Chart");
+  const blotter = await openApp(page, "Blotter");
+  const resolver = blotter.frameLocator('iframe[name="FDC3 Intent Resolver"]');
+  await expect(resolver.locator("body[data-connected]")).toBeAttached();
+  await blotter.getByRole("button", { name: "Raise ViewChart" }).click();
+  await expect(resolver.getByRole("dialog", { name: "Choose an app" })).toBeVisible();
+  // It covers the app.
+  const frame = blotter.locator('iframe[name="FDC3 Intent Resolver"]');
+  expect(await frame.boundingBox()).toEqual(
+    await page.locator('iframe[title="Blotter"]').boundingBox(),
+  );
+  return { chart, blotter, dialog: resolver.getByRole("dialog") };
+}
+
+/** Changes the channel of an app with the channel selector injected into it. */
+async function pickChannel(app: FrameLocator, from: string, to: string): Promise<void> {
+  const selector = app.frameLocator('iframe[name="FDC3 Channel Selector"]');
+  await selector.getByRole("button", { name: `Change channel, now ${from}` }).click();
+  await selector.getByRole("button", { name: to, exact: true }).click();
+}
+
 function appItem(page: Page, title: string) {
   return page.getByRole("listitem").filter({ hasText: title });
 }
 
-test("apps in frames share context over a user channel", async ({ page }) => {
+test("apps share context over the channel picked in their channel selectors", async ({ page }) => {
   const blotter = await openApp(page, "Blotter");
   const news = await openApp(page, "News");
   for (const app of [blotter, news]) {
-    await app.getByRole("combobox").selectOption("Channel 1");
-    await expect(app.getByText("Joined fdc3.channel.1")).toBeVisible();
+    await pickChannel(app, "No channel", "Channel 1");
+    await expect(app.locator("#channel")).toHaveText("Channel 1");
   }
   await blotter.getByRole("textbox").fill("MSFT");
   await blotter.getByRole("button", { name: "Broadcast" }).click();
   await expect(news.getByText("Received context: fdc3.instrument MSFT")).toBeVisible();
+
+  await pickChannel(news, "Channel 1", "No channel");
+  await expect(news.locator("#channel")).toHaveText("none");
+});
+
+test.describe("the intent resolver", () => {
+  test("delivers the intent to the running instance picked", async ({ page }) => {
+    const { chart, blotter, dialog } = await raiseViewChart(page);
+    await dialog.getByRole("button", { name: "Chart Running (1)" }).click();
+    await expect(chart.getByText("Received intent ViewChart: fdc3.instrument AAPL")).toBeVisible();
+    await expect(dialog).toBeHidden();
+    // The resolver's frame must not cover the app anymore.
+    await blotter.getByRole("button", { name: "Broadcast" }).click({ timeout: 2000 });
+    expect(await instancesOf(page, "chart")).toHaveLength(1);
+  });
+
+  test("opens a new instance when that is picked, and asks only once", async ({ page }) => {
+    const { blotter, dialog } = await raiseViewChart(page);
+    await dialog.getByRole("button", { name: "Chart Open new" }).click();
+    await expect(blotter.getByText(/^Raise ViewChart: /)).toBeVisible();
+    await expect(dialog).toBeHidden();
+    expect(await instancesOf(page, "chart")).toHaveLength(2);
+  });
+
+  for (const way of ["Cancel button", "Escape key"]) {
+    test(`fails with UserCancelled after the ${way}`, async ({ page }) => {
+      const { blotter, dialog } = await raiseViewChart(page);
+      await (way === "Escape key"
+        ? page.keyboard.press("Escape")
+        : dialog.getByRole("button", { name: "Cancel" }).click());
+      await expect(blotter.getByText("Raise ViewChart failed: UserCancelled")).toBeVisible();
+      await expect(dialog).toBeHidden();
+    });
+  }
 });
 
 test("an app opens another one with a context", async ({ page }) => {

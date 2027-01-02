@@ -260,6 +260,9 @@ importers:
       '@switchboard/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@switchboard/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
     devDependencies:
       '@finos/fdc3':
         specifier: 'catalog:'
@@ -308,6 +311,19 @@ importers:
       '@types/semver':
         specifier: 'catalog:'
         version: 7.8.0
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.12.0(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(playwright@1.63.0)(typescript@7.1.2)
+
+  packages/ui:
+    dependencies:
+      '@switchboard/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
