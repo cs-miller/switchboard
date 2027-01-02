@@ -1,0 +1,11 @@
+body {
+  margin: 12px;
+  font: 14px system-ui;
+}
+h1 {
+  margin: 0;
+  font-size: 18px;
+}
+p {
+  margin: 8px 0;
+}

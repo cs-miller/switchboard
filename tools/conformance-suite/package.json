@@ -1,0 +1,11 @@
+{
+  "name": "conformance-suite",
+  "private": true,
+  "description": "Serves the FDC3 conformance tests, whose App Directory has fixed URLs on port 3001.",
+  "scripts": {
+    "dev": "fdc3-conformance"
+  },
+  "devDependencies": {
+    "@finos/fdc3-conformance": "catalog:"
+  }
+}

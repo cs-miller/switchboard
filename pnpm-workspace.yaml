@@ -6,9 +6,13 @@ packages:
 catalogMode: prefer
 
 catalog:
+  "@finos/fdc3": 3.0.1
   "@finos/fdc3-agent-proxy": 3.0.1
+  "@finos/fdc3-conformance": 3.0.1
   "@finos/fdc3-schema": 3.0.1
   "@finos/fdc3-standard": 3.0.1
+  # The version whose Chromium is preinstalled in Claude Code cloud sessions.
+  "@playwright/test": 1.63.0
   "@types/node": ^26.6.5
   "@types/semver": ^7.8.0
   "@vitest/coverage-v8": 5.1.2

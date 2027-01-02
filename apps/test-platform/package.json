@@ -1,0 +1,24 @@
+{
+  "name": "test-platform",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A minimal platform that hosts the Desktop Agent, for trying it out and testing it in a browser.",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "test:e2e": "playwright test --project=platform",
+    "test:conformance": "playwright test --project=conformance"
+  },
+  "dependencies": {
+    "@switchboard/browser": "workspace:*",
+    "@switchboard/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@finos/fdc3": "catalog:",
+    "@playwright/test": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
