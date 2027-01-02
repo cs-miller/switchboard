@@ -35,6 +35,8 @@ const CSS = `
     cursor: pointer;
   }
   button:hover, button:focus-visible { border-color: #2463c9; background: #eef4ff; }
+  /* Inside the button, as the list of options cuts off what is drawn outside of it. */
+  button:focus-visible { outline: 2px solid #2463c9; outline-offset: -2px; }
   .option {
     display: flex;
     justify-content: space-between;

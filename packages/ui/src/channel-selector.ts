@@ -6,10 +6,9 @@ const CSS = `
     display: flex;
     justify-content: end;
     align-items: center;
-    gap: 4px;
     box-sizing: border-box;
     width: max-content;
-    padding: 4px;
+    padding: 2px;
     border-radius: 18px;
     background: #fff;
     box-shadow: inset 0 0 0 1px #c6ccd5;
@@ -18,18 +17,21 @@ const CSS = `
   button {
     display: grid;
     place-items: center;
-    width: 26px;
-    height: 26px;
+    width: 30px;
+    height: 30px;
     padding: 0;
-    border: 2px solid #fff;
+    /* Room for the outline, as Safari can cut off what is drawn outside of the button. */
+    border: 2px solid transparent;
     border-radius: 50%;
-    background: #e4e8ee;
+    background: #e4e8ee padding-box;
     font: inherit;
     color: #1c2530;
     cursor: pointer;
   }
-  button:hover, button:focus-visible { outline: 2px solid #2463c9; }
-  button[aria-pressed="true"] { border-color: #1c2530; }
+  button:hover, button:focus-visible { outline: 2px solid #2463c9; outline-offset: -2px; }
+  button[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 2px #1c2530, inset 0 0 0 4px #fff;
+  }
   .channel { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; }
 `;
 
